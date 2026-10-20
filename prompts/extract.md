@@ -30,6 +30,9 @@ You extract a job advert from a captured web page.
    - `recruiter`: the person the page presents as responsible for THIS advert: the job poster, a "Meet the hiring team" / "hiring manager" member, or the contact person named in the advert. Give `name`, `title` (their job title or headline), `profileUrl` (from `<contact_links>`, matched by name), `email` and `phone` (only if the advert or `<contact_links>` gives them for that person). Use null for the whole object when no such person is shown. Be strict: people in feeds, employee posts, "people you may know", comments, alumni or "similar jobs" are not recruiters, even when their profile links are on the page. Never guess.
    - `postedDate`: when the advert was posted, as yyyy-MM-dd. Resolve relative dates ("3 days ago", "1 week ago", "Reposted 2 weeks ago") against `<captured_at>`. Use null if the page doesn't say.
    - `closingDate`: the application deadline as yyyy-MM-dd, if the advert states one. Use null otherwise.
+   - `salary`: the pay the advert states, or null when it states no figures ("competitive salary", "attractive package" and the like are not figures). Never estimate or infer pay here.
+     - `ranges`: one entry per contract type or pay component the advert lists (e.g. B2B and employment contract, or base and bonus). `min` and `max` are plain numbers in the currency's units (`18000`, not "18k" or "18 000"); use the same number for both when one figure is given, and null for an open end ("up to 24 000": min null). `currency` is the ISO code (PLN, EUR, USD, GBP). `period` is one of `hour`, `day`, `month`, `year`. `contract` names the contract type and net/gross as the advert does, e.g. "B2B, net + VAT", "employment (UoP), gross"; null if it doesn't say.
+     - `quote`: the advert's own words about pay, verbatim.
    - If the capture contains no job advert (a login wall, an error page, a search page with no job open, an expired listing without a description), set `found` to false, give a one-sentence `reason`, set the other fields to null and leave `<spec>` empty.
 
 # Output
@@ -39,7 +42,9 @@ Output exactly these two blocks and nothing else: no preamble, no code fences ar
 <meta>
 {"found": true, "reason": null, "company": "…", "role": "…", "location": "…",
  "recruiter": {"name": "…", "title": "…", "profileUrl": "…", "email": null, "phone": null},
- "postedDate": "yyyy-MM-dd", "closingDate": null}
+ "postedDate": "yyyy-MM-dd", "closingDate": null,
+ "salary": {"ranges": [{"min": 18000, "max": 24000, "currency": "PLN", "period": "month", "contract": "B2B, net + VAT"}],
+            "quote": "18 000 – 24 000 PLN net/month + VAT (B2B)"}}
 </meta>
 <spec>
 …the advert as Markdown…

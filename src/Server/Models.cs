@@ -57,6 +57,15 @@ public sealed class JobState
     /// <summary>How well the candidate's profile fits the advert; computed right after extraction.</summary>
     public JobMatch? Match { get; set; }
 
+    /// <summary>Pay as the advert states it (from extraction) and as estimated (the Estimate salary button).</summary>
+    public Salary? Salary { get; set; }
+
+    /// <summary>A salary estimate waiting or running in the background; null when idle.</summary>
+    public ResearchStatus? SalaryResearch { get; set; }
+
+    /// <summary>Company research started from this job; null when idle. The profile itself is shared: see <see cref="CompanyStore"/>.</summary>
+    public ResearchStatus? CompanyResearch { get; set; }
+
     /// <summary>Tailoring may run. Set by the Tailor button (or the tailorAutomatically setting).</summary>
     public bool TailorApproved { get; set; }
 
@@ -110,6 +119,64 @@ public sealed record JobMatch(
     string? BiggestGap,
     DateTimeOffset At);
 
+/// <summary>One pay bracket. Period: hour, day, month or year. Contract: the contract type and net/gross, e.g. "B2B, net + VAT".</summary>
+public sealed record SalaryRange(decimal? Min, decimal? Max, string? Currency, string? Period, string? Contract);
+
+/// <summary>Pay as the advert states it: one range per contract type or pay component, and the advert's own words.</summary>
+public sealed record AdvertisedSalary(IReadOnlyList<SalaryRange> Ranges, string? Quote);
+
+/// <summary>A guess at the pay from market data and judgement. Confidence: low, medium, high. Never the advert's figure.</summary>
+public sealed record SalaryEstimate(
+    IReadOnlyList<SalaryRange> Ranges,
+    string Confidence,
+    string? Summary,
+    /// <summary>Markdown: the evidence and how it was combined.</summary>
+    string? Reasoning,
+    /// <summary>When the advert states pay: how it compares with the market.</summary>
+    string? VsAdvertised,
+    /// <summary>Where the candidate would likely land in the band.</summary>
+    string? Candidate,
+    IReadOnlyList<SourceLink> Sources,
+    DateTimeOffset At);
+
+/// <summary>
+/// The role's pay. What the advert states and what was estimated are kept apart, so a guess is never shown as a given.
+/// </summary>
+public sealed record Salary(AdvertisedSalary? Advertised, SalaryEstimate? Estimate);
+
+/// <summary>A web page research drew on; Note says what it contributed.</summary>
+public sealed record SourceLink(string? Title, string Url, string? Note);
+
+/// <summary>What's known about an employer from web research. One per company, shared by all its jobs.</summary>
+public sealed record CompanyProfile(
+    string Name,
+    string? Website,
+    string? Summary,
+    string? Industry,
+    string? Size,
+    string? Headquarters,
+    string? Founded,
+    string? Ownership,
+    /// <summary>Markdown: business, size and money, engineering, culture and reviews, recent news, hiring.</summary>
+    string? Profile,
+    IReadOnlyList<string> GreenFlags,
+    IReadOnlyList<string> RedFlags,
+    /// <summary>Questions worth asking in an interview.</summary>
+    IReadOnlyList<string> Questions,
+    /// <summary>low, medium or high: that this is the right company and the facts are current.</summary>
+    string Confidence,
+    /// <summary>E.g. several companies share the name, or the advert came from an agency.</summary>
+    string? Caveat,
+    IReadOnlyList<SourceLink> Sources,
+    /// <summary>The name as the advert gave it; the profile's file name is derived from it.</summary>
+    string AdvertName,
+    DateTimeOffset ResearchedAt);
+
+/// <summary>Background research (salary estimate, company profile): Queued or Running, or Failed with the reason.</summary>
+public enum ResearchState { Queued, Running, Failed }
+
+public sealed record ResearchStatus(ResearchState State, string? Error = null);
+
 /// <summary>The person the advert names as poster, hiring team member or contact.</summary>
 public sealed record Recruiter(string? Name, string? Title, string? ProfileUrl, string? Email, string? Phone);
 
@@ -151,6 +218,12 @@ public sealed record ChangeRequestBody(string? Text);
 public sealed record ApplicationStatusBody(ApplicationStatus Status);
 
 public sealed record ThemeBody(string? Theme);
+
+/// <summary>One message of a conversation about a job. Role: user or assistant.</summary>
+public sealed record ChatMessage(string? Role, string? Text);
+
+/// <summary>The whole conversation so far, ending with the new question. The server keeps none of it.</summary>
+public sealed record ChatRequest(List<ChatMessage>? Messages);
 
 /// <summary>None: idle (a PDF may or may not exist). Queued/Rendering: in the PDF queue. Failed: see RenderError.</summary>
 public enum RenderState { None, Queued, Rendering, Failed }
@@ -201,7 +274,13 @@ public sealed record JobSummary(
     RenderState Render,
     string? RenderError,
     IReadOnlyList<string> DuplicateOf,
+    /// <summary>The advert's pay, or else the estimate's (Estimated = true); null when neither is known.</summary>
+    SalarySummary? Salary,
+    ResearchStatus? SalaryResearch,
+    ResearchStatus? CompanyResearch,
     DateTimeOffset UpdatedAt);
+
+public sealed record SalarySummary(IReadOnlyList<SalaryRange> Ranges, bool Estimated);
 
 public sealed record JobDetail(
     JobSummary Job,
@@ -215,4 +294,7 @@ public sealed record JobDetail(
     IReadOnlyList<ChangeRequest> ChangeRequests,
     IReadOnlyList<TimelineEvent> Timeline,
     IReadOnlyList<ClaudeRun> Runs,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    Salary? Salary,
+    /// <summary>The shared profile of the job's company, if it has been researched.</summary>
+    CompanyProfile? Company);

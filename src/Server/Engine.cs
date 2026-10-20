@@ -5,7 +5,13 @@ namespace JobHunting.Server;
 
 public sealed record ClaudeResult(string Text, long DurationMs, decimal? CostUsd);
 
-/// <summary>Runs the headless Claude CLI: system prompt from a file, input on stdin, no tools.</summary>
+/// <summary>
+/// Something Claude did while answering, streamed as it happens. Type: "text" (a piece of the answer), "thinking"
+/// (it started thinking), "tool" (it called Tool, e.g. WebSearch with the query or WebFetch with the URL as Detail).
+/// </summary>
+public sealed record ClaudeStreamEvent(string Type, string? Text = null, string? Tool = null, string? Detail = null);
+
+/// <summary>Runs the headless Claude CLI: system prompt from a file, input on stdin, only the step's tools.</summary>
 public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<ClaudeRunner> logger)
 {
     private string? _version;
@@ -26,7 +32,16 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
         }
     }
 
-    public async Task<ClaudeResult> RunAsync(string systemPromptFile, string input, ClaudeStepOptions step, CancellationToken ct)
+    public Task<ClaudeResult> RunAsync(string systemPromptFile, string input, ClaudeStepOptions step, CancellationToken ct) =>
+        RunAsync(systemPromptFile, input, step, null, ct);
+
+    /// <summary>Like <see cref="RunAsync(string, string, ClaudeStepOptions, CancellationToken)"/>, reporting the answer and each tool call as they happen.</summary>
+    public Task<ClaudeResult> StreamAsync(
+        string systemPromptFile, string input, ClaudeStepOptions step, Func<ClaudeStreamEvent, Task> onEvent, CancellationToken ct) =>
+        RunAsync(systemPromptFile, input, step, onEvent, ct);
+
+    private async Task<ClaudeResult> RunAsync(
+        string systemPromptFile, string input, ClaudeStepOptions step, Func<ClaudeStreamEvent, Task>? onEvent, CancellationToken ct)
     {
         var o = options.Value.Claude;
         if (!File.Exists(systemPromptFile)) throw new FileNotFoundException("Prompt file not found.", systemPromptFile);
@@ -35,21 +50,25 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
         var workDir = Path.Combine(Path.GetTempPath(), "jobhunting-engine");
         Directory.CreateDirectory(workDir);
 
-        string[] args =
+        var streaming = onEvent is not null;
+        List<string> args =
         [
             "-p",
             "--model", step.Model,
             "--effort", step.Effort,
-            "--output-format", "json",
-            "--tools", "",
-            "--no-session-persistence",
-            "--system-prompt-file", systemPromptFile,
+            "--output-format", streaming ? "stream-json" : "json",
+            "--tools", step.Tools,
         ];
+        // Headless runs can't ask for permission, so the step's tools are allowed up front.
+        if (step.Tools.Length > 0) args.AddRange(["--allowedTools", step.Tools]);
+        if (streaming) args.AddRange(["--verbose", "--include-partial-messages"]);
+        args.AddRange(["--no-session-persistence", "--system-prompt-file", systemPromptFile]);
 
-        logger.LogInformation("claude {Prompt} ({Model}, {Effort}) with {Chars:N0} chars of input",
-            Path.GetFileName(systemPromptFile), step.Model, step.Effort, input.Length);
+        logger.LogInformation("claude {Prompt} ({Model}, {Effort}{Tools}) with {Chars:N0} chars of input",
+            Path.GetFileName(systemPromptFile), step.Model, step.Effort, step.Tools.Length > 0 ? ", " + step.Tools : "", input.Length);
 
         var started = DateTimeOffset.Now;
+        JsonElement? streamed = null;
         ProcessResult result;
         try
         {
@@ -59,7 +78,8 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
                     // Set when the server is started from inside a Claude Code session; the child must not inherit it.
                     psi.Environment.Remove("CLAUDECODE");
                     psi.Environment.Remove("CLAUDE_CODE_ENTRYPOINT");
-                });
+                },
+                streaming ? async line => streamed = await OnStreamLineAsync(line, onEvent!) ?? streamed : null);
         }
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
         {
@@ -71,25 +91,86 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
             Path.GetFileName(systemPromptFile), result.ExitCode, (DateTimeOffset.Now - started).TotalSeconds, result.StdOut.Length,
             string.IsNullOrWhiteSpace(result.StdErr) ? "" : "; stderr: " + ProcessRunner.Tail(result.StdErr, 400));
 
-        var jsonStart = result.StdOut.IndexOf('{');
-        if (jsonStart < 0)
-            throw new InvalidOperationException($"claude exited with code {result.ExitCode}: {ProcessRunner.Tail(result.StdErr + result.StdOut)}");
+        ClaudeResult answer;
+        if (streaming)
+        {
+            answer = Read(streamed ?? throw new InvalidOperationException(
+                $"claude exited with code {result.ExitCode} without a result: {ProcessRunner.Tail(result.StdErr + result.StdOut)}"));
+        }
+        else
+        {
+            var jsonStart = result.StdOut.IndexOf('{');
+            if (jsonStart < 0)
+                throw new InvalidOperationException($"claude exited with code {result.ExitCode}: {ProcessRunner.Tail(result.StdErr + result.StdOut)}");
+            using var doc = JsonDocument.Parse(result.StdOut[jsonStart..]);
+            answer = Read(doc.RootElement);
+        }
+        logger.LogInformation("claude {Prompt} answered: API {Seconds:0}s, ${Cost:0.00}, {Chars:N0} chars",
+            Path.GetFileName(systemPromptFile), answer.DurationMs / 1000.0, answer.CostUsd ?? 0, answer.Text.Length);
+        return answer;
+    }
 
-        using var doc = JsonDocument.Parse(result.StdOut[jsonStart..]);
-        var root = doc.RootElement;
+    /// <summary>The CLI's final result message, in either output format.</summary>
+    private static ClaudeResult Read(JsonElement root)
+    {
         var text = root.TryGetProperty("result", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString()! : "";
 
         if (root.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True)
             throw new InvalidOperationException($"claude reported an error: {ProcessRunner.Tail(text)}");
-        if (root.TryGetProperty("stop_reason", out var stop) && stop.GetString() == "max_tokens")
+        if (root.TryGetProperty("stop_reason", out var stop) && stop.ValueKind == JsonValueKind.String && stop.GetString() == "max_tokens")
             throw new InvalidOperationException("claude's answer was cut off (max output tokens reached).");
 
-        var answer = new ClaudeResult(
+        return new ClaudeResult(
             text,
             root.TryGetProperty("duration_ms", out var d) && d.TryGetInt64(out var ms) ? ms : 0,
             root.TryGetProperty("total_cost_usd", out var c) && c.TryGetDecimal(out var usd) ? usd : null);
-        logger.LogInformation("claude {Prompt} answered: API {Seconds:0}s, ${Cost:0.00}, {Chars:N0} chars",
-            Path.GetFileName(systemPromptFile), answer.DurationMs / 1000.0, answer.CostUsd ?? 0, text.Length);
-        return answer;
     }
+
+    /// <summary>
+    /// One line of stream-json output: passes text, thinking and tool calls on, and returns the final result message
+    /// when this line is it. Tool calls are taken from complete assistant messages, which carry the whole input.
+    /// </summary>
+    private static async Task<JsonElement?> OnStreamLineAsync(string line, Func<ClaudeStreamEvent, Task> onEvent)
+    {
+        if (!line.StartsWith('{')) return null;
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(line);
+        }
+        catch (JsonException)
+        {
+            return null; // not one of the CLI's messages
+        }
+        using (doc)
+        {
+            var root = doc.RootElement;
+            switch (Prop(root, "type"))
+            {
+                case "result":
+                    return root.Clone();
+
+                case "stream_event" when root.TryGetProperty("event", out var e):
+                    if (Prop(e, "type") == "content_block_delta" && e.TryGetProperty("delta", out var delta) && Prop(delta, "type") == "text_delta")
+                        await onEvent(new ClaudeStreamEvent("text", Text: Prop(delta, "text")));
+                    else if (Prop(e, "type") == "content_block_start" && e.TryGetProperty("content_block", out var block) && Prop(block, "type") == "thinking")
+                        await onEvent(new ClaudeStreamEvent("thinking"));
+                    break;
+
+                case "assistant" when root.TryGetProperty("message", out var message)
+                                      && message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array:
+                    foreach (var item in content.EnumerateArray().Where(i => Prop(i, "type") == "tool_use"))
+                    {
+                        var input = item.TryGetProperty("input", out var i) ? i : default;
+                        var detail = input.ValueKind == JsonValueKind.Object ? Prop(input, "query") ?? Prop(input, "url") : null;
+                        await onEvent(new ClaudeStreamEvent("tool", Tool: Prop(item, "name"), Detail: detail));
+                    }
+                    break;
+            }
+            return null;
+        }
+    }
+
+    private static string? Prop(JsonElement e, string property) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(property, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 }

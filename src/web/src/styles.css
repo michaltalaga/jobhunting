@@ -261,3 +261,46 @@ aside .card > p:first-of-type { margin-top: 0; }
 .resume .skills div { display: grid; grid-template-columns: 180px 1fr; gap: 0.75rem; }
 .resume .skills dt { font-weight: 600; }
 .resume .skills dd { margin: 0; }
+
+/* salary: a figure from the advert looks settled; an estimate looks provisional */
+.pay { border-radius: 8px; padding: 0.6rem 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem; }
+.pay .tag { margin-left: 0; }
+.pay p { margin: 0.4rem 0 0; }
+.pay.given { border: 1px solid var(--green-fg); }
+.pay.guessed { border: 1px dashed var(--amber-fg); }
+.pay-range { font-weight: 600; font-size: 0.98rem; margin-top: 0.35rem; font-variant-numeric: tabular-nums; }
+.pay.guessed .pay-range { font-style: italic; }
+.pay-range .muted { font-weight: 400; font-style: normal; font-size: 0.85rem; }
+.pay blockquote { margin: 0.4rem 0 0; color: var(--muted); font-size: 0.82rem; }
+.pay-cell.estimated { font-style: italic; color: var(--muted); }
+.pay-cell .tag { font-style: normal; }
+details.disclosure { margin-top: 0.5rem; }
+details.disclosure > summary { display: block; color: var(--accent); }
+details.disclosure[open] > summary { margin-bottom: 0.4rem; }
+details.disclosure ul, details.disclosure ol { padding-left: 1.2rem; margin: 0.3rem 0; }
+.working { display: flex; align-items: center; gap: 0.5rem; }
+.sources { font-size: 0.82rem; padding-left: 1.3rem; display: grid; gap: 0.2rem; }
+
+/* company profile */
+.company-name { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; font-size: 1.3rem; margin: 0.25rem 0 0.5rem; }
+.company-name a { font-size: 0.9rem; font-weight: 400; }
+.flags { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin: 0.75rem 0; }
+.flags h2, .company > h2 { margin-top: 0.5rem; }
+.flags .requirements { font-size: 0.88rem; }
+
+/* questions about a job */
+.ask { display: grid; gap: 0.9rem; }
+.ask > p { margin: 0; }
+.suggestions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.suggestions .chip { font-size: 0.85rem; text-align: left; }
+.chat { display: grid; gap: 0.8rem; }
+.message { border-radius: 10px; padding: 0.6rem 0.9rem; max-width: 100%; }
+.message.user { justify-self: end; max-width: 80%; background: var(--blue-bg); color: var(--text); white-space: pre-wrap; }
+.message.assistant { border: 1px solid var(--border); }
+.message.assistant > :first-child { margin-top: 0; }
+.message.assistant > :last-child { margin-bottom: 0; }
+.message.assistant p { margin: 0.5rem 0; }
+.tool-log { list-style: none; margin: 0 0 0.5rem; padding: 0; display: grid; gap: 0.15rem; font-size: 0.8rem; color: var(--muted); }
+.tool-log li::before { content: '↳ '; }
+.answer-meta { margin-top: 0.5rem; text-align: right; }
+.ask-form { display: grid; gap: 0.5rem; position: sticky; bottom: 0; background: var(--surface); padding: 0.5rem 0 0.25rem; }

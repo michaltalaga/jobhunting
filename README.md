@@ -38,6 +38,9 @@ Everything runs on your machine. Your data stays in `data/`, which this repo ign
 - **Adjust the result:** on a job's page, describe what to change; the job goes back into the queue. **Regenerate** tailors from scratch; **Re-extract** re-reads the capture.
 - **Pick a look:** the theme picker on a job's page re-renders its PDF in seconds, without calling Claude. **Download PDF** saves it as `Your_Name_CV.pdf`. Two themes ship in [`themes/`](themes/README.md); add your own in `data/themes/`.
 - **Tune the tailoring:** **Settings** sets the defaults for every job: length (target and limit in pages), the **Fit for This Role** block (the advert's top must-haves, each with one line of proof, which with the summary and skills fills page 1 so experience starts on page 2), how many years and roles get full detail, bullets per role, how earlier roles appear, how many projects and awards, and free-text instructions. Each job's **Tailoring** card can override any of them for that job. A job page warns when its PDF exceeds the page limit.
+- **Salary:** extraction reads out any pay the advert states (each contract type separately, e.g. B2B and employment, with the advert's own words). When it states none, **Estimate salary** on the job's page searches job boards, the company's other adverts and salary reports, and gives a range with its confidence, sources, and where you'd likely land in it. The two are kept apart and always labelled: a figure **from the advert** has a solid green frame; an **estimate** has a dashed amber one, a `~`, and its confidence. In the job list, estimates show as `~40–55k PLN/mo est.`. When the advert does state pay, **Compare with the market** estimates it independently and says how the two compare.
+- **Company:** the job's **Company** tab has **Research company**: what it does, size and money, ownership, engineering, employee reviews, recent news, green and red flags, questions worth asking, all with sources. The profile belongs to the company, not the job, so every job there shows it (legal-form endings are ignored: "Acme Sp. z o.o." and "Acme" share one).
+- **Ask anything:** the job's **Ask** tab is a conversation with Claude about that job: whether to apply, what the interviews will cover, what to ask, how to handle a gap, or "speculate: why is this role open?". It sees the advert, your resume and background, the match, the salary, the company profile and your application log, and can search the web. Nothing is saved: the conversation lasts until you reload the page. Salary estimates and company research run in the background (a minute or a few) beside the processing queue, so they never hold up tailoring.
 - **Track it:** set the application status as things progress, and log what happens in the job's Application card: *They confirmed*, *Recruiter reached out*, *Interview scheduled/done*, *I followed up*, *Rejected*, *Offer*, or a note, each with a date. Applied jobs where the employer hasn't responded since are tagged **no reply · Nd**, and the **No reply** filter lists them.
 
 Jobs run one at a time. Extraction takes under a minute, and tailoring a few minutes.
@@ -53,13 +56,16 @@ data/                                  ignored by this repo
   applications/
     _inbox/<id>/                       until extraction knows company and role
     2026-10-01-acme-staff-engineer/    afterwards (-2, -3 … if the name is taken)
-      job.json      state and timeline: captured, each processing step, application status changes
+      job.json      state and timeline: captured, each processing step, application status changes;
+                    match score; salary as advertised and as estimated, kept apart
       page.txt      captured visible text (all frames)
       page.html     captured HTML, minus scripts/styles/SVGs
       spec.md       the extracted advert
       resume.json   tailored resume (overwritten by change requests)
       resume.pdf    the resume printed with the job's theme
       notes.md      fit, keyword coverage, gaps, things to check
+  companies/
+    inpost.json                        a company profile with its sources, shared by every job at that company
   themes/                              optional: your own PDF themes
 ```
 
@@ -104,7 +110,12 @@ Defaults live in `src/Server/appsettings.json`, under `JobHunting`. To override 
 | `MasterResumePath` | `data/resume.json` | paths are relative to the repo root |
 | `BackgroundDir` | `data/background` | |
 | `ApplicationsDir` | `data/applications` | |
+| `CompaniesDir` | `data/companies` | |
 | `Claude:Extract`, `Claude:Tailor` | `claude-opus-5-5`, effort `xhigh` | model and effort for each step |
+| `Claude:Review`, `Claude:Match` | `claude-opus-5-5`, effort `high` | |
+| `Claude:Salary`, `Claude:Company` | `claude-opus-5-5`, effort `high`, tools `WebSearch,WebFetch` | salary estimates and company research |
+| `Claude:Chat` | `claude-opus-5-5`, effort `medium`, tools `WebSearch,WebFetch` | the Ask tab; lower effort keeps answers quick |
+| `Claude:<step>:Tools` | none, except the three above | built-in tools a step may use; `""` turns web access off |
 | `Claude:TimeoutMinutes` | `20` | per CLI call; a stuck call is killed and the job marked Failed |
 | `Workers` | `4` | how many jobs are processed at the same time |
 | `Render:Theme` | `classic` | default PDF theme |
@@ -118,6 +129,6 @@ Environment variables override both files, e.g. `JobHunting__Claude__Tailor__Eff
 src/Server/      ASP.NET Core 10: API, queue worker, Claude engine, PDF rendering; serves the web UI
 src/web/         React + Vite: the dashboard, and print.html (the resume page the PDF is printed from)
 src/extension/   Chrome extension: the capture button
-prompts/         extract.md, tailor.md: the engine's instructions
+prompts/         the engine's instructions: extract, match, tailor, review; salary, company, chat
 themes/          built-in PDF themes (CSS), and how to write your own
 ```

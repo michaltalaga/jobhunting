@@ -29,6 +29,11 @@ builder.Services.AddSingleton<JobPipeline>();
 builder.Services.AddHostedService<JobWorker>();
 builder.Services.AddSingleton<RenderQueue>();
 builder.Services.AddHostedService<RenderWorker>();
+builder.Services.AddSingleton<CompanyStore>();
+builder.Services.AddSingleton<JobResearch>();
+builder.Services.AddSingleton<ResearchQueue>();
+builder.Services.AddHostedService<ResearchWorker>();
+builder.Services.AddSingleton<JobChat>();
 builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
 // Full-page captures (rendered HTML of every frame) can be several MB.

@@ -1,5 +1,8 @@
+import type { ComponentProps } from 'react';
 import { Link } from 'react-router';
-import type { ApplicationStatus, JobSummary, ProcessingStatus, TimelineEvent } from './api';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import type { ApplicationStatus, JobSummary, ProcessingStatus, SalaryRange, SourceLink, TimelineEvent } from './api';
 import { useJobs } from './jobs';
 
 export const processingLabels: Record<ProcessingStatus, string> = {
@@ -154,6 +157,10 @@ export function timelineLabel(e: TimelineEvent) {
       return 'Stopped while running';
     case 'resumed':
       return 'Resumed';
+    case 'salary':
+      return 'Salary estimated';
+    case 'company':
+      return 'Company profile updated';
     default:
       return e.event;
   }
@@ -167,6 +174,86 @@ export function ClosingTag({ job }: { job: JobSummary }) {
     <span className={days <= 3 ? 'tag error' : 'tag'} title={`Application deadline ${job.closingDate}`}>
       {text}
     </span>
+  );
+}
+
+const wholeNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const periodLabels: Record<string, [short: string, long: string]> = {
+  hour: ['/h', 'per hour'],
+  day: ['/day', 'per day'],
+  month: ['/mo', 'per month'],
+  year: ['/yr', 'per year'],
+};
+
+/**
+ * One pay bracket as text. Compact for lists ("18–24k PLN/mo", hourly rates as they are), full otherwise
+ * ("18,000–24,000 PLN per month"). The contract type is left to the caller.
+ */
+export function formatPay(r: SalaryRange, compact = false) {
+  const inThousands = compact && [r.min, r.max].every((v) => v == null || v >= 1000);
+  const n = (v: number) => (inThousands ? `${Math.round(v / 100) / 10}` : wholeNumber.format(v));
+  const k = inThousands ? 'k' : '';
+  const amount =
+    r.min != null && r.max != null && r.min !== r.max
+      ? `${n(r.min)}–${n(r.max)}${k}`
+      : r.min != null && r.max != null
+        ? `${n(r.min)}${k}`
+        : r.min != null
+          ? `from ${n(r.min)}${k}`
+          : `up to ${n(r.max!)}${k}`;
+  const period = r.period ? (periodLabels[r.period]?.[compact ? 0 : 1] ?? `per ${r.period}`) : '';
+  return [amount, r.currency, compact ? '' : period].filter(Boolean).join(' ') + (compact ? period : '');
+}
+
+/** The list's pay cell: the advert's figure, or an estimate marked as one. */
+export function PayCell({ job }: { job: JobSummary }) {
+  const salary = job.salary;
+  if (!salary || salary.ranges.length === 0) return <span className="muted">—</span>;
+  const title = salary.ranges.map((r) => `${formatPay(r)}${r.contract ? ` · ${r.contract}` : ''}`).join('\n');
+  return (
+    <span className={salary.estimated ? 'pay-cell estimated' : 'pay-cell'} title={salary.estimated ? `Estimate, not from the advert:\n${title}` : title}>
+      {salary.estimated && '~'}
+      {formatPay(salary.ranges[0], true)}
+      {salary.estimated && <span className="tag warn">est.</span>}
+    </span>
+  );
+}
+
+/** Markdown from Claude, with links opening in a new tab so nothing on this page is lost by following one. */
+export function ExternalMarkdown({ children }: { children: string }) {
+  return (
+    <Markdown remarkPlugins={[remarkGfm]} components={{ a: ExternalLink }}>
+      {children}
+    </Markdown>
+  );
+}
+
+function ExternalLink(props: ComponentProps<'a'>) {
+  return <a {...props} target="_blank" rel="noreferrer" />;
+}
+
+/** "example.com" from a URL, or the text itself when it isn't one. */
+export function hostOf(url: string) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+export function SourceList({ sources }: { sources: SourceLink[] }) {
+  if (sources.length === 0) return null;
+  return (
+    <ol className="sources">
+      {sources.map((s) => (
+        <li key={s.url}>
+          <a href={s.url} target="_blank" rel="noreferrer">
+            {s.title || hostOf(s.url)}
+          </a>
+          {s.note && <span className="muted"> · {s.note}</span>}
+        </li>
+      ))}
+    </ol>
   );
 }
 

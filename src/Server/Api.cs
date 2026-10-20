@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace JobHunting.Server;
@@ -37,8 +38,8 @@ public static class Api
 
         api.MapGet("/jobs", (JobStore store) => store.List());
 
-        api.MapGet("/jobs/{id}", (string id, JobStore store) =>
-            store.Detail(id) is { } detail ? Results.Ok(detail) : Results.NotFound());
+        api.MapGet("/jobs/{id}", (string id, JobStore store, CompanyStore companies) =>
+            store.Detail(id) is { } detail ? Results.Ok(detail with { Company = companies.Find(detail.Job.Company) }) : Results.NotFound());
 
         api.MapGet("/jobs/{id}/files/{name}", (string id, string name, bool? download, JobStore store, HttpContext http) =>
         {
@@ -144,6 +145,50 @@ public static class Api
             // its change for when it's resumed.
             if (job.Status != ProcessingStatus.OnHold) queue.Enqueue(id);
             return Results.Ok(job);
+        });
+
+        // ---- research and questions: the salary and the company profile are saved, a conversation is not ----
+
+        api.MapPost("/jobs/{id}/salary/estimate", (string id, JobStore store, ResearchQueue research) =>
+            StartResearch(id, ResearchKind.Salary, store, research));
+
+        api.MapPost("/jobs/{id}/company/research", (string id, JobStore store, ResearchQueue research) =>
+            StartResearch(id, ResearchKind.Company, store, research));
+
+        // Streams the answer as server-sent events: "text" pieces, "thinking", "tool" calls (web searches, pages read),
+        // then "done" with the final text and cost, or "error". Closing the request stops Claude.
+        api.MapPost("/jobs/{id}/chat", async (string id, ChatRequest body, JobStore store, JobChat chat, HttpContext http) =>
+        {
+            if (store.Get(id) is not { } current) return Results.NotFound();
+            if (!File.Exists(Path.Combine(current.Folder, "spec.md"))) return Results.Conflict("The advert hasn't been extracted yet. Score the job first.");
+            var messages = body.Messages ?? [];
+            if (JobChat.Validate(messages) is { } problem) return Results.BadRequest(problem);
+
+            var ct = http.RequestAborted;
+            http.Response.Headers.ContentType = "text/event-stream";
+            http.Response.Headers.CacheControl = "no-cache";
+            async Task Send(string type, object data)
+            {
+                await http.Response.WriteAsync($"event: {type}\ndata: {JsonSerializer.Serialize(data, Json.Compact)}\n\n", ct);
+                await http.Response.Body.FlushAsync(ct);
+            }
+
+            await http.Response.WriteAsync(": started\n\n", ct);
+            await http.Response.Body.FlushAsync(ct);
+            try
+            {
+                var answer = await chat.AnswerAsync(id, messages, e => Send(e.Type, e), ct);
+                await Send("done", new { answer.Text, answer.CostUsd, answer.DurationMs });
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // stopped from the page, or the page went away
+            }
+            catch (Exception ex)
+            {
+                await Send("error", new { message = ex.Message });
+            }
+            return Results.Empty;
         });
 
         // ---- queue management ----
@@ -331,6 +376,20 @@ public static class Api
     /// <summary>A new job is not queued: it waits as New until you click Score or Tailor. A known advert is reported as a duplicate.</summary>
     private static CreatedResponse Created(JobSummary job, bool created) =>
         created ? new CreatedResponse(job.Id, true, job.DuplicateOf) : new CreatedResponse(job.Id, false, [job.Id]);
+
+    /// <summary>Queues a salary estimate or company research. Both need the extracted advert; research also needs the company's name.</summary>
+    private static IResult StartResearch(string id, ResearchKind kind, JobStore store, ResearchQueue queue)
+    {
+        if (store.Get(id) is not { } current) return Results.NotFound();
+        var (state, folder) = current;
+        if (!File.Exists(Path.Combine(folder, "spec.md"))) return Results.Conflict("The advert hasn't been extracted yet. Score the job first.");
+        if (kind == ResearchKind.Company && CompanyStore.Key(state.Company) is null) return Results.Conflict("The advert names no company to research.");
+        if (ResearchQueue.Status(state, kind)?.State is ResearchState.Queued or ResearchState.Running) return Results.Conflict("That's already running.");
+
+        var job = store.Update(id, s => ResearchQueue.SetStatus(s, kind, new ResearchStatus(ResearchState.Queued)));
+        queue.Enqueue(id, kind);
+        return Results.Ok(job);
+    }
 
     /// <summary>Deletes a step's outputs and re-queues the job, which makes the pipeline redo that step.</summary>
     private static IResult Redo(string id, JobStore store, JobQueue queue, string timelineEvent, string[] outputs)

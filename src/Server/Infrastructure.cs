@@ -87,7 +87,8 @@ public static class ProcessRunner
         string workingDirectory,
         TimeSpan timeout,
         CancellationToken ct,
-        Action<ProcessStartInfo>? configure = null)
+        Action<ProcessStartInfo>? configure = null,
+        Func<string, Task>? onStdOutLine = null)
     {
         var psi = new ProcessStartInfo(executable)
         {
@@ -108,7 +109,9 @@ public static class ProcessRunner
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
 
-        var stdout = process.StandardOutput.ReadToEndAsync(cts.Token);
+        var stdout = onStdOutLine is null
+            ? process.StandardOutput.ReadToEndAsync(cts.Token)
+            : ReadLinesAsync(process.StandardOutput, onStdOutLine, cts.Token);
         var stderr = process.StandardError.ReadToEndAsync(cts.Token);
         // Write stdin in the background: a pipe write ignores cancellation, so if the child stalls before reading its
         // input, awaiting the write here would block the timeout and Stop forever. Killing the child ends the write.
@@ -136,6 +139,18 @@ public static class ProcessRunner
             await input.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { }); // never let a stuck write hold us up
         }
         return new ProcessResult(process.ExitCode, await stdout, await stderr);
+    }
+
+    /// <summary>Hands each line over as it arrives, and returns the whole output.</summary>
+    private static async Task<string> ReadLinesAsync(StreamReader reader, Func<string, Task> onLine, CancellationToken ct)
+    {
+        var all = new StringBuilder();
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            all.AppendLine(line);
+            await onLine(line);
+        }
+        return all.ToString();
     }
 
     public static string Tail(string text, int max = 1500) =>

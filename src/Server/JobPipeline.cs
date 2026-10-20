@@ -29,7 +29,8 @@ public sealed class JobPipeline(
         string? Location,
         Recruiter? Recruiter,
         string? PostedDate,
-        string? ClosingDate);
+        string? ClosingDate,
+        AdvertisedSalary? Salary);
 
     public async Task RunAsync(string id, CancellationToken ct)
     {
@@ -119,7 +120,7 @@ public sealed class JobPipeline(
 
         var step = options.Value.Claude.Extract;
         var result = await claude.RunAsync(paths.Prompt("extract.md"), input, step, ct);
-        RecordRun(id, "extract", step, result);
+        store.RecordRun(id, "extract", step, result);
 
         var metaJson = TaggedOutput.Get(result.Text, "meta")
             ?? throw new InvalidOperationException("Claude's answer had no <meta> block.");
@@ -139,6 +140,8 @@ public sealed class JobPipeline(
             x.Recruiter = meta.Recruiter is { Name: not null } or { Email: not null } ? meta.Recruiter : null;
             x.PostedDate = IsoDate(meta.PostedDate);
             x.ClosingDate = IsoDate(meta.ClosingDate);
+            // The advert's own figures; an earlier estimate stays beside them.
+            x.Salary = Salaries.Combine(Salaries.Clean(meta.Salary), x.Salary?.Estimate);
         });
         await Files.WriteAtomicAsync(Path.Combine(folder, "spec.md"), spec.Trim() + "\n", ct);
         store.MoveToFinalFolder(id);
@@ -163,7 +166,7 @@ public sealed class JobPipeline(
 
         // Stable inputs first, so the prompt cache is reused from one job to the next.
         var input = new StringBuilder();
-        await AppendSourcesAsync(input, master, ct);
+        await PromptInput.AppendCandidateAsync(input, paths, master, ct);
         input
             .AppendLine("<settings>").Append(TailoringSettings.ToPrompt(settings)).AppendLine("</settings>").AppendLine()
             .AppendLine($"<job_advert company=\"{s.Company}\" role=\"{s.Role}\" location=\"{s.Location}\" url=\"{s.Url}\">")
@@ -172,7 +175,7 @@ public sealed class JobPipeline(
 
         if (current is not null && pending.Count > 0)
         {
-            input.AppendLine("<current_resume>").AppendLine(SingleLine(current)).AppendLine("</current_resume>").AppendLine()
+            input.AppendLine("<current_resume>").AppendLine(PromptInput.SingleLine(current)).AppendLine("</current_resume>").AppendLine()
                  .AppendLine("<current_notes>").AppendLine(Files.ReadIfExists(notesPath)).AppendLine("</current_notes>").AppendLine();
         }
         if (pending.Count > 0)
@@ -188,7 +191,7 @@ public sealed class JobPipeline(
 
         var step = options.Value.Claude.Tailor;
         var result = await claude.RunAsync(paths.Prompt("tailor.md"), input.ToString(), step, ct);
-        RecordRun(id, current is null ? "tailor" : "revise", step, result);
+        store.RecordRun(id, current is null ? "tailor" : "revise", step, result);
 
         var resumeJson = TaggedOutput.Get(result.Text, "resume_json")
             ?? throw new InvalidOperationException("Claude's answer had no <resume_json> block.");
@@ -228,12 +231,12 @@ public sealed class JobPipeline(
         var master = Files.ReadIfExists(paths.MasterResume)
             ?? throw new InvalidOperationException($"No master resume at {paths.MasterResume}.");
         var input = new StringBuilder();
-        await AppendSourcesAsync(input, master, ct);
+        await PromptInput.AppendCandidateAsync(input, paths, master, ct);
         input
             .AppendLine("<settings>").Append(TailoringSettings.ToPrompt(tailoring.Effective(s.Tailoring))).AppendLine("</settings>").AppendLine()
             .AppendLine("<job_advert>").AppendLine(await File.ReadAllTextAsync(Path.Combine(folder, "spec.md"), ct)).AppendLine("</job_advert>").AppendLine()
             .AppendLine($"<rendered_pages>{s.PdfPages?.ToString() ?? "unknown"}</rendered_pages>").AppendLine()
-            .AppendLine("<resume>").AppendLine(SingleLine(await File.ReadAllTextAsync(Path.Combine(folder, "resume.json"), ct))).AppendLine("</resume>").AppendLine();
+            .AppendLine("<resume>").AppendLine(PromptInput.SingleLine(await File.ReadAllTextAsync(Path.Combine(folder, "resume.json"), ct))).AppendLine("</resume>").AppendLine();
         if (s.Warnings.Count > 0)
         {
             input.AppendLine("<server_checks>");
@@ -244,7 +247,7 @@ public sealed class JobPipeline(
 
         var step = options.Value.Claude.Review;
         var result = await claude.RunAsync(paths.Prompt("review.md"), input.ToString(), step, ct);
-        RecordRun(id, "review", step, result);
+        store.RecordRun(id, "review", step, result);
 
         var review = TaggedOutput.Get(result.Text, "review")
             ?? throw new InvalidOperationException("Claude's review had no <review> block.");
@@ -270,7 +273,7 @@ public sealed class JobPipeline(
         var master = Files.ReadIfExists(paths.MasterResume)
             ?? throw new InvalidOperationException($"No master resume at {paths.MasterResume}. See the setup notes on the dashboard.");
         var input = new StringBuilder();
-        await AppendSourcesAsync(input, master, ct);
+        await PromptInput.AppendCandidateAsync(input, paths, master, ct);
         input.AppendLine($"<job_advert company=\"{s.Company}\" role=\"{s.Role}\" location=\"{s.Location}\">")
              .AppendLine(await File.ReadAllTextAsync(Path.Combine(folder, "spec.md"), ct))
              .AppendLine("</job_advert>").AppendLine()
@@ -278,7 +281,7 @@ public sealed class JobPipeline(
 
         var step = options.Value.Claude.Match;
         var result = await claude.RunAsync(paths.Prompt("match.md"), input.ToString(), step, ct);
-        RecordRun(id, "match", step, result);
+        store.RecordRun(id, "match", step, result);
 
         if (!int.TryParse(TaggedOutput.Get(result.Text, "score")?.Trim(), out var score))
             throw new InvalidOperationException("Claude's answer had no numeric <score>.");
@@ -299,9 +302,13 @@ public sealed class JobPipeline(
 
     private sealed record MatchDetail(
         string? Summary, List<MatchRequirement>? Requirements, string? Seniority, string? Domain, string? Location, string? BiggestGap);
+}
 
+/// <summary>Parts of the engine's input that several steps share.</summary>
+public static class PromptInput
+{
     /// <summary>The candidate's sources: background documents, then the master resume as Markdown (much shorter than its JSON).</summary>
-    private async Task AppendSourcesAsync(StringBuilder input, string master, CancellationToken ct)
+    public static async Task AppendCandidateAsync(StringBuilder input, Paths paths, string master, CancellationToken ct)
     {
         input.AppendLine("<background>");
         foreach (var file in DataFolder.BackgroundFiles(paths))
@@ -313,10 +320,7 @@ public sealed class JobPipeline(
     }
 
     /// <summary>A tailored resume as single-line JSON: the same content in fewer tokens.</summary>
-    private static string SingleLine(string json) => JsonNode.Parse(json)?.ToJsonString(Json.Prompt) ?? json;
-
-    private void RecordRun(string id, string name, ClaudeStepOptions step, ClaudeResult result) =>
-        store.Update(id, x => x.Runs.Add(new ClaudeRun(name, DateTimeOffset.Now, result.DurationMs, result.CostUsd, step.Model, step.Effort)));
+    public static string SingleLine(string json) => JsonNode.Parse(json)?.ToJsonString(Json.Prompt) ?? json;
 }
 
 public sealed class JobWorker(

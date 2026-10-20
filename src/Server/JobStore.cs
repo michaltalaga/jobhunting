@@ -135,9 +135,15 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
                 [.. s.ChangeRequests],
                 [.. s.Timeline],
                 [.. s.Runs],
-                [.. s.Warnings]);
+                [.. s.Warnings],
+                s.Salary,
+                null); // the company profile isn't the job's: the API adds it from CompanyStore
         }
     }
+
+    /// <summary>Adds a Claude call to the job's run log (duration and cost).</summary>
+    public void RecordRun(string id, string step, ClaudeStepOptions options, ClaudeResult result) =>
+        Update(id, s => s.Runs.Add(new ClaudeRun(step, DateTimeOffset.Now, result.DurationMs, result.CostUsd, options.Model, options.Effort)));
 
     /// <summary>
     /// Mutates and persists a job, then notifies listeners. Processing and application status changes
@@ -274,6 +280,11 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
             s.Render,
             s.RenderError,
             duplicates,
+            s.Salary?.Advertised is { } advertised ? new SalarySummary(advertised.Ranges, false)
+                : s.Salary?.Estimate is { } estimate ? new SalarySummary(estimate.Ranges, true)
+                : null,
+            s.SalaryResearch,
+            s.CompanyResearch,
             s.UpdatedAt);
     }
 

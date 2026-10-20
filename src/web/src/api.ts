@@ -35,6 +35,73 @@ export interface JobMatch {
   at: string;
 }
 
+/** One pay bracket. period: hour, day, month or year. contract: e.g. "B2B, net + VAT". */
+export interface SalaryRange {
+  min: number | null;
+  max: number | null;
+  currency: string | null;
+  period: string | null;
+  contract: string | null;
+}
+
+export interface SourceLink {
+  title: string | null;
+  url: string;
+  /** What the source contributed, e.g. the figure it gave. */
+  note: string | null;
+}
+
+/** Pay as the advert states it. */
+export interface AdvertisedSalary {
+  ranges: SalaryRange[];
+  quote: string | null;
+}
+
+/** A guess from market data: never the advert's figure. */
+export interface SalaryEstimate {
+  ranges: SalaryRange[];
+  confidence: 'low' | 'medium' | 'high';
+  summary: string | null;
+  /** Markdown */
+  reasoning: string | null;
+  vsAdvertised: string | null;
+  candidate: string | null;
+  sources: SourceLink[];
+  at: string;
+}
+
+export interface Salary {
+  advertised: AdvertisedSalary | null;
+  estimate: SalaryEstimate | null;
+}
+
+export interface CompanyProfile {
+  name: string;
+  website: string | null;
+  summary: string | null;
+  industry: string | null;
+  size: string | null;
+  headquarters: string | null;
+  founded: string | null;
+  ownership: string | null;
+  /** Markdown */
+  profile: string | null;
+  greenFlags: string[];
+  redFlags: string[];
+  questions: string[];
+  confidence: 'low' | 'medium' | 'high';
+  caveat: string | null;
+  sources: SourceLink[];
+  advertName: string;
+  researchedAt: string;
+}
+
+/** Background research (salary estimate, company profile); null on the job means idle. */
+export interface ResearchStatus {
+  state: 'queued' | 'running' | 'failed';
+  error: string | null;
+}
+
 export type RenderState = 'none' | 'queued' | 'rendering' | 'failed';
 
 export interface QueueState {
@@ -80,6 +147,10 @@ export interface JobSummary {
   render: RenderState;
   renderError: string | null;
   duplicateOf: string[];
+  /** The advert's pay, or else the estimate's (estimated: true). */
+  salary: { ranges: SalaryRange[]; estimated: boolean } | null;
+  salaryResearch: ResearchStatus | null;
+  companyResearch: ResearchStatus | null;
   updatedAt: string;
 }
 
@@ -130,7 +201,23 @@ export interface JobDetail {
   timeline: TimelineEvent[];
   runs: ClaudeRun[];
   warnings: string[];
+  salary: Salary | null;
+  /** The shared profile of the job's company, once researched. */
+  company: CompanyProfile | null;
 }
+
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+/** What the server streams while answering a question. */
+export type ChatEvent =
+  | { type: 'text'; text: string }
+  | { type: 'thinking' }
+  | { type: 'tool'; tool: string | null; detail: string | null }
+  | { type: 'done'; text: string; costUsd: number | null; durationMs: number }
+  | { type: 'error'; message: string };
 
 export type SettingValue = string | number;
 
@@ -179,19 +266,53 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) {
-    const text = await response.text();
-    let message = text || `${response.status} ${response.statusText}`;
-    try {
-      const parsed = JSON.parse(text);
-      message = typeof parsed === 'string' ? parsed : parsed.title ?? parsed.detail ?? message;
-    } catch {
-      // plain-text error body
-    }
-    throw new ApiError(message, response.status);
-  }
+  if (!response.ok) throw await errorOf(response);
   const text = await response.text(); // 202/204 replies have no body
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+async function errorOf(response: Response) {
+  const text = await response.text();
+  let message = text || `${response.status} ${response.statusText}`;
+  try {
+    const parsed = JSON.parse(text);
+    message = typeof parsed === 'string' ? parsed : parsed.title ?? parsed.detail ?? message;
+  } catch {
+    // plain-text error body
+  }
+  return new ApiError(message, response.status);
+}
+
+/** Asks about a job, with the conversation so far. The answer streams in as events; aborting the signal stops Claude. */
+export async function askAboutJob(id: string, messages: ChatMessage[], onEvent: (e: ChatEvent) => void, signal: AbortSignal) {
+  const response = await fetch(`/api/jobs/${id}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages }),
+    signal,
+  });
+  if (!response.ok || !response.body) throw await errorOf(response);
+
+  // Server-sent events: "event: <type>\ndata: <json>\n\n"; lines starting with ':' are comments.
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += value;
+    let end;
+    while ((end = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      let type = '';
+      let data = '';
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event: ')) type = line.slice(7);
+        else if (line.startsWith('data: ')) data += line.slice(6);
+      }
+      if (type && data) onEvent({ ...JSON.parse(data), type } as ChatEvent);
+    }
+  }
 }
 
 export const api = {
@@ -207,6 +328,8 @@ export const api = {
     request<JobSummary>('POST', `/jobs/${id}/events`, { type, note: note || null, at }),
   deleteEvent: (id: string, eventId: string) => request<JobSummary>('DELETE', `/jobs/${id}/events/${eventId}`),
   score: (id: string) => request<JobSummary>('POST', `/jobs/${id}/score`),
+  estimateSalary: (id: string) => request<JobSummary>('POST', `/jobs/${id}/salary/estimate`),
+  researchCompany: (id: string) => request<JobSummary>('POST', `/jobs/${id}/company/research`),
   list: () => request<JobSummary[]>('GET', '/jobs'),
   detail: (id: string) => request<JobDetail>('GET', `/jobs/${id}`),
   /** created = false: the URL was already in the list; nothing was added and id is the existing job. */

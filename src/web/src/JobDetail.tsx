@@ -3,8 +3,10 @@ import { Link, useNavigate, useParams } from 'react-router';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, ApiError, fileUrl, printUrl, type JobDetail, type JobSummary, type SettingValue, type ThemeList } from './api';
+import { AskPanel } from './Ask';
 import { useJobs } from './jobs';
 import { QueueControls } from './Queue';
+import { CompanyPanel, SalaryCard } from './Research';
 import { SettingInput, useTailoringSettings } from './Settings';
 import {
   ClosingTag,
@@ -24,7 +26,7 @@ import {
   timelineLabel,
 } from './ui';
 
-type Tab = 'resume' | 'pdf' | 'notes' | 'spec' | 'json' | 'capture' | 'runs';
+type Tab = 'resume' | 'pdf' | 'notes' | 'spec' | 'company' | 'ask' | 'json' | 'capture' | 'runs';
 
 export function JobDetailPage() {
   const { id = '' } = useParams();
@@ -71,6 +73,7 @@ export function JobDetailPage() {
         <div className="detail-grid">
           <Artifacts job={job} detail={detail} />
           <aside>
+            <SalaryCard job={job} detail={detail} />
             <MatchCard job={job} detail={detail} />
             <ProcessingCard job={job} />
             <ApplicationCard job={job} detail={detail} />
@@ -139,6 +142,8 @@ function Artifacts({ job, detail }: { job: JobSummary; detail: JobDetail }) {
     { key: 'pdf', label: 'PDF', show: job.hasPdf },
     { key: 'notes', label: 'Notes', show: !!detail.notes },
     { key: 'spec', label: 'Job spec', show: !!detail.spec },
+    { key: 'company', label: 'Company', show: !!detail.spec },
+    { key: 'ask', label: 'Ask', show: !!detail.spec },
     { key: 'json', label: 'JSON', show: !!detail.resumeJson },
     { key: 'capture', label: 'Capture', show: true },
     { key: 'runs', label: 'Runs', show: detail.runs.length > 0 },
@@ -173,6 +178,8 @@ function Artifacts({ job, detail }: { job: JobSummary; detail: JobDetail }) {
       {tab === 'pdf' && <iframe className="pdf" src={fileUrl(job, 'resume.pdf')} title="Resume PDF" />}
       {tab === 'notes' && <Markdown remarkPlugins={[remarkGfm]}>{detail.notes ?? ''}</Markdown>}
       {tab === 'spec' && <Markdown remarkPlugins={[remarkGfm]}>{detail.spec ?? ''}</Markdown>}
+      {tab === 'company' && <CompanyPanel job={job} detail={detail} />}
+      {tab === 'ask' && <AskPanel job={job} />}
       {tab === 'json' && <JsonView json={detail.resumeJson ?? ''} job={job} />}
       {tab === 'capture' && (
         <>

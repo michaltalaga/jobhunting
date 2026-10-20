@@ -9,6 +9,7 @@ import {
   Header,
   MatchPill,
   NoReplyTag,
+  PayCell,
   ProcessingBadge,
   formatDate,
   formatDateTime,
@@ -162,6 +163,7 @@ export function JobList() {
                 <th>Role</th>
                 <th>Company</th>
                 <th>Location</th>
+                <th>Salary</th>
                 <th>Processing</th>
                 <th>Application</th>
                 <th>Actions</th>
@@ -189,6 +191,9 @@ export function JobList() {
                   <td>{job.company ?? '—'}</td>
                   <td className="muted">{job.location ?? '—'}</td>
                   <td className="nowrap">
+                    <PayCell job={job} />
+                  </td>
+                  <td className="nowrap">
                     <ProcessingBadge status={job.status} />
                     {positionOf(job.id) && <span className="muted small"> #{positionOf(job.id)}</span>}
                   </td>
@@ -206,7 +211,7 @@ export function JobList() {
               ))}
               {loaded && visible.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="empty">
+                  <td colSpan={9} className="empty">
                     Nothing here.
                   </td>
                 </tr>
