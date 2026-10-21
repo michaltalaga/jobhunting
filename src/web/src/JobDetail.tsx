@@ -436,8 +436,14 @@ function ProcessingCard({ job }: { job: JobSummary }) {
       )}
       <QueueControls job={job} />
       {job.error && <p className="alert error">{job.error}</p>}
-      {job.status === 'failed' && (
+      {/* Retrying would read the same partial capture again; it needs a new one. */}
+      {job.status === 'failed' && !job.captureIncomplete && (
         <button onClick={() => api.retry(job.id).then(upsert, (e: Error) => setError(e.message))}>Retry</button>
+      )}
+      {job.captureIncomplete && job.url && (
+        <a className="button" href={job.url} target="_blank" rel="noreferrer">
+          Open the advert to capture it again ↗
+        </a>
       )}
       {error && <p className="alert error">{error}</p>}
     </section>

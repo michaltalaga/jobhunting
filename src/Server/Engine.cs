@@ -3,18 +3,38 @@ using Microsoft.Extensions.Options;
 
 namespace JobHunting.Server;
 
-public sealed record ClaudeResult(string Text, long DurationMs, decimal? CostUsd);
+public sealed record ModelResult(string Text, long DurationMs, decimal? CostUsd);
 
 /// <summary>
-/// Something Claude did while answering, streamed as it happens. Type: "text" (a piece of the answer), "thinking"
+/// Something the model did while answering, streamed as it happens. Type: "text" (a piece of the answer), "thinking"
 /// (it started thinking), "tool" (it called Tool, e.g. WebSearch with the query or WebFetch with the URL as Detail).
 /// </summary>
-public sealed record ClaudeStreamEvent(string Type, string? Text = null, string? Tool = null, string? Detail = null);
+public sealed record ModelEvent(string Type, string? Text = null, string? Tool = null, string? Detail = null);
+
+/// <summary>
+/// A model provider. Each step's options name one (<see cref="ClaudeStepOptions.Provider"/>), and the engine sends that
+/// step's calls to it. To add a provider, implement this and register it in Program.cs. Only <see cref="AiEngine"/> calls it.
+/// </summary>
+public interface IModelBackend
+{
+    /// <summary>The name a step's Provider option uses, e.g. "claude-cli".</summary>
+    string Name { get; }
+
+    /// <summary>
+    /// Runs one prompt: the system prompt from a file, the input as the user turn, with the step's model, effort and tools.
+    /// With <paramref name="onEvent"/>, reports the answer and each tool call as they happen.
+    /// </summary>
+    Task<ModelResult> RunAsync(string systemPromptFile, string input, ClaudeStepOptions step, Func<ModelEvent, Task>? onEvent, CancellationToken ct);
+}
 
 /// <summary>Runs the headless Claude CLI: system prompt from a file, input on stdin, only the step's tools.</summary>
-public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<ClaudeRunner> logger)
+public sealed class ClaudeCli(IOptions<JobHuntingOptions> options, ILogger<ClaudeCli> logger) : IModelBackend
 {
+    public const string ProviderName = "claude-cli";
+
     private string? _version;
+
+    public string Name => ProviderName;
 
     /// <summary>`claude --version`, or null when the CLI isn't installed. Only a success is cached.</summary>
     public async Task<string?> VersionAsync()
@@ -32,16 +52,8 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
         }
     }
 
-    public Task<ClaudeResult> RunAsync(string systemPromptFile, string input, ClaudeStepOptions step, CancellationToken ct) =>
-        RunAsync(systemPromptFile, input, step, null, ct);
-
-    /// <summary>Like <see cref="RunAsync(string, string, ClaudeStepOptions, CancellationToken)"/>, reporting the answer and each tool call as they happen.</summary>
-    public Task<ClaudeResult> StreamAsync(
-        string systemPromptFile, string input, ClaudeStepOptions step, Func<ClaudeStreamEvent, Task> onEvent, CancellationToken ct) =>
-        RunAsync(systemPromptFile, input, step, onEvent, ct);
-
-    private async Task<ClaudeResult> RunAsync(
-        string systemPromptFile, string input, ClaudeStepOptions step, Func<ClaudeStreamEvent, Task>? onEvent, CancellationToken ct)
+    public async Task<ModelResult> RunAsync(
+        string systemPromptFile, string input, ClaudeStepOptions step, Func<ModelEvent, Task>? onEvent, CancellationToken ct)
     {
         var o = options.Value.Claude;
         if (!File.Exists(systemPromptFile)) throw new FileNotFoundException("Prompt file not found.", systemPromptFile);
@@ -91,7 +103,7 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
             Path.GetFileName(systemPromptFile), result.ExitCode, (DateTimeOffset.Now - started).TotalSeconds, result.StdOut.Length,
             string.IsNullOrWhiteSpace(result.StdErr) ? "" : "; stderr: " + ProcessRunner.Tail(result.StdErr, 400));
 
-        ClaudeResult answer;
+        ModelResult answer;
         if (streaming)
         {
             answer = Read(streamed ?? throw new InvalidOperationException(
@@ -111,7 +123,7 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
     }
 
     /// <summary>The CLI's final result message, in either output format.</summary>
-    private static ClaudeResult Read(JsonElement root)
+    private static ModelResult Read(JsonElement root)
     {
         var text = root.TryGetProperty("result", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString()! : "";
 
@@ -120,7 +132,7 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
         if (root.TryGetProperty("stop_reason", out var stop) && stop.ValueKind == JsonValueKind.String && stop.GetString() == "max_tokens")
             throw new InvalidOperationException("claude's answer was cut off (max output tokens reached).");
 
-        return new ClaudeResult(
+        return new ModelResult(
             text,
             root.TryGetProperty("duration_ms", out var d) && d.TryGetInt64(out var ms) ? ms : 0,
             root.TryGetProperty("total_cost_usd", out var c) && c.TryGetDecimal(out var usd) ? usd : null);
@@ -130,7 +142,7 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
     /// One line of stream-json output: passes text, thinking and tool calls on, and returns the final result message
     /// when this line is it. Tool calls are taken from complete assistant messages, which carry the whole input.
     /// </summary>
-    private static async Task<JsonElement?> OnStreamLineAsync(string line, Func<ClaudeStreamEvent, Task> onEvent)
+    private static async Task<JsonElement?> OnStreamLineAsync(string line, Func<ModelEvent, Task> onEvent)
     {
         if (!line.StartsWith('{')) return null;
         JsonDocument doc;
@@ -152,9 +164,9 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
 
                 case "stream_event" when root.TryGetProperty("event", out var e):
                     if (Prop(e, "type") == "content_block_delta" && e.TryGetProperty("delta", out var delta) && Prop(delta, "type") == "text_delta")
-                        await onEvent(new ClaudeStreamEvent("text", Text: Prop(delta, "text")));
+                        await onEvent(new ModelEvent("text", Text: Prop(delta, "text")));
                     else if (Prop(e, "type") == "content_block_start" && e.TryGetProperty("content_block", out var block) && Prop(block, "type") == "thinking")
-                        await onEvent(new ClaudeStreamEvent("thinking"));
+                        await onEvent(new ModelEvent("thinking"));
                     break;
 
                 case "assistant" when root.TryGetProperty("message", out var message)
@@ -163,7 +175,7 @@ public sealed class ClaudeRunner(IOptions<JobHuntingOptions> options, ILogger<Cl
                     {
                         var input = item.TryGetProperty("input", out var i) ? i : default;
                         var detail = input.ValueKind == JsonValueKind.Object ? Prop(input, "query") ?? Prop(input, "url") : null;
-                        await onEvent(new ClaudeStreamEvent("tool", Tool: Prop(item, "name"), Detail: detail));
+                        await onEvent(new ModelEvent("tool", Tool: Prop(item, "name"), Detail: detail));
                     }
                     break;
             }

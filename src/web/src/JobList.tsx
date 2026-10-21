@@ -50,11 +50,28 @@ function RowActions({ job }: { job: JobSummary }) {
     action().then(upsert, (err: Error) => setError(err.message));
   };
 
+  // Deleting removes the job's folder too, so it always asks first. A job being processed must be stopped first.
+  const remove = (e: MouseEvent) => {
+    e.stopPropagation();
+    if (!confirm(`Delete "${jobTitle(job)}"${job.company ? ` at ${job.company}` : ''} and its folder applications/${job.folder}?`)) return;
+    setError(null);
+    api.remove(job.id).catch((err: Error) => setError(err.message)); // the list drops the row when the server says it's gone
+  };
+  const deleteButton = (
+    <button className="danger small" title={busy ? 'Stop it first: it is being processed' : 'Delete the job and its folder'} disabled={busy} onClick={remove}>
+      Delete
+    </button>
+  );
+
   if (dropped(job))
     return (
-      <button className="secondary small" title="Back to Not applied" onClick={(e) => act(e, () => api.setApplicationStatus(job.id, 'notApplied'))}>
-        Restore
-      </button>
+      <span className="row-actions" title={error ?? undefined}>
+        <button className="secondary small" title="Back to Not applied" onClick={(e) => act(e, () => api.setApplicationStatus(job.id, 'notApplied'))}>
+          Restore
+        </button>
+        {deleteButton}
+        {error && <span className="error-text small">!</span>}
+      </span>
     );
 
   // Held, new, failed or finished jobs can all be started; only running or already-queued ones can't.
@@ -90,6 +107,7 @@ function RowActions({ job }: { job: JobSummary }) {
           Drop
         </button>
       )}
+      {deleteButton}
       {error && <span className="error-text small">!</span>}
     </span>
   );
@@ -99,6 +117,13 @@ export function JobList() {
   const { jobs, loaded, error } = useJobs();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+
+  /** A row behaves like a link: Ctrl/Cmd+click or middle-click opens the job in a new tab, a plain click opens it here. */
+  function open(e: MouseEvent, id: string) {
+    if ((e.target as HTMLElement).closest('a, button, select')) return; // links and buttons in the row do their own thing
+    if (e.ctrlKey || e.metaKey || e.button === 1) window.open(`/jobs/${id}`, '_blank', 'noopener');
+    else navigate(`/jobs/${id}`);
+  }
   const active = filters.find((f) => f.key === params.get('filter')) ?? filters[0];
   const positionOf = useQueuePosition();
   const byMatch = params.get('sort') === 'match';
@@ -171,7 +196,12 @@ export function JobList() {
             </thead>
             <tbody>
               {visible.map((job) => (
-                <tr key={job.id} onClick={() => navigate(`/jobs/${job.id}`)}>
+                <tr
+                  key={job.id}
+                  onClick={(e) => open(e, job.id)}
+                  onAuxClick={(e) => e.button === 1 && open(e, job.id)}
+                  onMouseDown={(e) => e.button === 1 && e.preventDefault()} // no autoscroll on middle-click
+                >
                   <td className="nowrap muted">{formatDateTime(job.capturedAt)}</td>
                   <td>
                     <MatchPill score={job.matchScore} />
@@ -259,8 +289,8 @@ function PastePanel() {
     setError(null);
     setExisting(null);
     try {
-      const { id, created } = await api.paste(text, url);
-      if (created) navigate(`/jobs/${id}`);
+      const { id, created, recaptured } = await api.paste(text, url);
+      if (created || recaptured) navigate(`/jobs/${id}`);
       else {
         setExisting(id);
         setBusy(false);

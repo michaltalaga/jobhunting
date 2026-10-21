@@ -20,20 +20,22 @@ builder.Services.Configure<JobHuntingOptions>(section);
 builder.Services.AddSingleton(new Paths(section.Get<JobHuntingOptions>() ?? new(), builder.Environment.ContentRootPath));
 builder.Services.AddSingleton<JobEvents>();
 builder.Services.AddSingleton<JobStore>();
-builder.Services.AddSingleton<JobQueue>();
-builder.Services.AddSingleton<ClaudeRunner>();
 builder.Services.AddSingleton<ThemeCatalog>();
 builder.Services.AddSingleton<TailoringSettings>();
 builder.Services.AddSingleton<ResumeRenderer>();
-builder.Services.AddSingleton<JobPipeline>();
-builder.Services.AddHostedService<JobWorker>();
 builder.Services.AddSingleton<RenderQueue>();
 builder.Services.AddHostedService<RenderWorker>();
 builder.Services.AddSingleton<CompanyStore>();
+
+// All AI work runs through the engine's one queue. Model providers plug in as IModelBackend; each step's options
+// name the one it uses (Provider). The Claude CLI is the only one so far.
+builder.Services.AddSingleton<ClaudeCli>();
+builder.Services.AddSingleton<IModelBackend>(sp => sp.GetRequiredService<ClaudeCli>());
+builder.Services.AddSingleton<JobPipeline>();
 builder.Services.AddSingleton<JobResearch>();
-builder.Services.AddSingleton<ResearchQueue>();
-builder.Services.AddHostedService<ResearchWorker>();
 builder.Services.AddSingleton<JobChat>();
+builder.Services.AddSingleton<AiEngine>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AiEngine>());
 builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
 // Full-page captures (rendered HTML of every frame) can be several MB.

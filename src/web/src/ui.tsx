@@ -157,6 +157,8 @@ export function timelineLabel(e: TimelineEvent) {
       return 'Stopped while running';
     case 'resumed':
       return 'Resumed';
+    case 'recaptured':
+      return 'Captured again, replacing an incomplete capture';
     case 'salary':
       return 'Salary estimated';
     case 'company':

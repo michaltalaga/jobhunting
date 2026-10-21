@@ -304,3 +304,11 @@ details.disclosure ul, details.disclosure ol { padding-left: 1.2rem; margin: 0.3
 .tool-log li::before { content: '↳ '; }
 .answer-meta { margin-top: 0.5rem; text-align: right; }
 .ask-form { display: grid; gap: 0.5rem; position: sticky; bottom: 0; background: var(--surface); padding: 0.5rem 0 0.25rem; }
+
+/* queue controls */
+.queue-list .badge { flex-shrink: 0; }
+.badge.task { background: var(--blue-bg); color: var(--blue-fg); }
+.queue-list button.arrow { padding: 0.15rem 0.45rem; }
+.parallel select { font: inherit; padding: 0.2rem 0.35rem; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.task-controls { margin: 0.4rem 0; }
+.task-controls p { margin: 0 0 0.35rem; }

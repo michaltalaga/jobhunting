@@ -32,6 +32,12 @@ public sealed class JobState
     public ProcessingStatus Status { get; set; }
     public string? Error { get; set; }
 
+    /// <summary>
+    /// Set by extraction when the page held the advert only in part (the description hadn't loaded, or was cut at
+    /// "… more"). Capturing the same advert again then replaces the capture instead of being refused as a duplicate.
+    /// </summary>
+    public string? CaptureIncomplete { get; set; }
+
     public ApplicationStatus ApplicationStatus { get; set; }
 
     /// <summary>Your log of the application process: confirmations, contacts, interviews, follow-ups, notes.</summary>
@@ -236,8 +242,9 @@ public sealed record TailoringSettingsResponse(IReadOnlyList<SettingDef> Definit
 /// <summary>
 /// The capture's job. Created = false means the advert's URL was already in the list: nothing was added,
 /// and Id is the existing job (DuplicateOf repeats it, which the extension shows as its "dup" badge).
+/// Recaptured = true means that job's earlier capture was incomplete or not yet read, and this one replaced it.
 /// </summary>
-public sealed record CreatedResponse(string Id, bool Created, IReadOnlyList<string> DuplicateOf);
+public sealed record CreatedResponse(string Id, bool Created, IReadOnlyList<string> DuplicateOf, bool Recaptured = false);
 
 /// <summary>What the dashboard shows on first run: anything that stops jobs from being processed.</summary>
 public sealed record SetupStatus(IReadOnlyList<string> Problems, string MasterResumePath, IReadOnlyList<string> BackgroundFiles, string? ClaudeVersion);
@@ -257,6 +264,8 @@ public sealed record JobSummary(
     string? ClosingDate,
     ProcessingStatus Status,
     string? Error,
+    /// <summary>What the capture is missing, when extraction found the advert only in part.</summary>
+    string? CaptureIncomplete,
     ApplicationStatus ApplicationStatus,
     /// <summary>When the application status last changed, i.e. since when it has been what it is.</summary>
     DateTimeOffset? ApplicationStatusAt,

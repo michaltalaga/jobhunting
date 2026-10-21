@@ -8,7 +8,7 @@ namespace JobHunting.Server;
 /// Free-form questions about one job. Claude sees everything known about the job and the candidate, and may search
 /// the web. Nothing is saved: the browser keeps the conversation and sends all of it with each question.
 /// </summary>
-public sealed class JobChat(JobStore store, CompanyStore companies, ClaudeRunner claude, Paths paths, IOptions<JobHuntingOptions> options)
+public sealed class JobChat(JobStore store, CompanyStore companies, Paths paths, IOptions<JobHuntingOptions> options)
 {
     public const int MaxMessages = 80;
     public const int MaxChars = 300_000;
@@ -23,9 +23,11 @@ public sealed class JobChat(JobStore store, CompanyStore companies, ClaudeRunner
         return null;
     }
 
-    public async Task<ClaudeResult> AnswerAsync(string id, IReadOnlyList<ChatMessage> messages, Func<ClaudeStreamEvent, Task> onEvent, CancellationToken ct)
+    /// <summary>Runs as a Chat task of the <see cref="AiEngine"/>: at once, and listed in the queue while it answers.</summary>
+    public async Task<ModelResult> AnswerAsync(AiTaskContext task, IReadOnlyList<ChatMessage> messages, Func<ModelEvent, Task> onEvent)
     {
-        var (s, folder) = store.Get(id) ?? throw new InvalidOperationException("The job no longer exists.");
+        var ct = task.Token;
+        var (s, folder) = store.Get(task.JobId) ?? throw new InvalidOperationException("The job no longer exists.");
 
         // Stable parts first, so the prompt cache carries over from one question to the next.
         var input = new StringBuilder();
@@ -39,9 +41,7 @@ public sealed class JobChat(JobStore store, CompanyStore companies, ClaudeRunner
              .AppendLine("Answer the candidate's last message.");
 
         var step = options.Value.Claude.Chat;
-        var result = await claude.StreamAsync(paths.Prompt("chat.md"), input.ToString(), step, onEvent, ct);
-        store.RecordRun(id, "chat", step, result);
-        return result;
+        return await task.CallAsync("chat", paths.Prompt("chat.md"), input.ToString(), step, onEvent);
     }
 
     /// <summary>Everything known about the job, each part labelled with where it comes from.</summary>

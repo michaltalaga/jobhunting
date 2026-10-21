@@ -104,11 +104,32 @@ export interface ResearchStatus {
 
 export type RenderState = 'none' | 'queued' | 'rendering' | 'failed';
 
+/** process: a job moving through extract, match, tailor and review. */
+export type AiTaskKind = 'process' | 'salary' | 'company' | 'chat';
+
+/** One task of the AI engine's queue. */
+export interface QueueItem {
+  id: string;
+  jobId: string;
+  kind: AiTaskKind;
+  state: 'waiting' | 'running';
+  /** Run now, or a question: runs whatever the pause and the parallel limit. Waiting and forced: its earlier run is still going. */
+  forced: boolean;
+  /** The model call under way: extract, match, tailor, revise, review, salary, company, chat. */
+  step: string | null;
+  model: string | null;
+  effort: string | null;
+  queuedAt: string;
+  startedAt: string | null;
+  stepStartedAt: string | null;
+}
+
+/** The engine's queue, exactly as the server holds it: running tasks first, then waiting ones in start order. */
 export interface QueueState {
   paused: boolean;
-  /** Jobs the workers are running right now (several when Workers > 1). */
-  running: string[];
-  waiting: string[];
+  /** How many queued tasks run at once; Run now and questions don't count. */
+  maxParallel: number;
+  items: QueueItem[];
 }
 export type ApplicationStatus = 'notApplied' | 'applied' | 'interview' | 'rejected' | 'offer' | 'dropped';
 
@@ -129,6 +150,8 @@ export interface JobSummary {
   closingDate: string | null;
   status: ProcessingStatus;
   error: string | null;
+  /** What the capture is missing, when extraction found the advert only in part; capturing it again replaces it. */
+  captureIncomplete: string | null;
   applicationStatus: ApplicationStatus;
   applicationStatusAt: string | null;
   appliedAt: string | null;
@@ -320,9 +343,14 @@ export const api = {
   queue: () => request<QueueState>('GET', '/queue'),
   pauseQueue: () => request<QueueState>('POST', '/queue/pause'),
   resumeQueue: () => request<QueueState>('POST', '/queue/resume'),
-  hold: (id: string) => request<JobSummary | undefined>('POST', `/jobs/${id}/hold`),
+  setMaxParallel: (maxParallel: number) => request<QueueState>('PUT', '/queue/max-parallel', { maxParallel }),
+  /** Waiting: out of the queue. Running: stopped. A job either way goes on hold. */
+  removeTask: (taskId: string) => request<QueueState>('POST', `/queue/${taskId}/remove`),
+  /** index among the waiting tasks; 0 = next. */
+  moveTask: (taskId: string, index: number) => request<QueueState>('POST', `/queue/${taskId}/move`, { index }),
+  /** Starts it now, whatever the pause and the parallel limit. */
+  runTaskNow: (taskId: string) => request<QueueState>('POST', `/queue/${taskId}/now`),
   resume: (id: string) => request<JobSummary>('POST', `/jobs/${id}/resume`),
-  prioritize: (id: string) => request<QueueState>('POST', `/jobs/${id}/prioritize`),
   tailor: (id: string) => request<JobSummary>('POST', `/jobs/${id}/tailor`),
   addEvent: (id: string, type: string, note: string, at: string) =>
     request<JobSummary>('POST', `/jobs/${id}/events`, { type, note: note || null, at }),
@@ -333,8 +361,9 @@ export const api = {
   list: () => request<JobSummary[]>('GET', '/jobs'),
   detail: (id: string) => request<JobDetail>('GET', `/jobs/${id}`),
   /** created = false: the URL was already in the list; nothing was added and id is the existing job. */
+  /** recaptured: the URL's job had an incomplete capture, and this text replaced it. */
   paste: (text: string, url: string) =>
-    request<{ id: string; created: boolean; duplicateOf: string[] }>('POST', '/jobs/paste', { text, url: url || null }),
+    request<{ id: string; created: boolean; duplicateOf: string[]; recaptured: boolean }>('POST', '/jobs/paste', { text, url: url || null }),
   requestChanges: (id: string, text: string) => request<JobSummary>('POST', `/jobs/${id}/changes`, { text }),
   retry: (id: string) => request<JobSummary>('POST', `/jobs/${id}/retry`),
   regenerate: (id: string) => request<JobSummary>('POST', `/jobs/${id}/regenerate`),

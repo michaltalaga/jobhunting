@@ -27,23 +27,32 @@ Everything runs on your machine. Your data stays in `data/`, which this repo ign
    dotnet run --project src/Server
    ```
    The first run also installs and builds the web UI. Open <http://localhost:5317>. If anything is missing, the dashboard says what.
-5. Install the capture button: open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `src/extension`. Pin it to the toolbar.
+5. Install the capture button: open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `src/extension`. Pin it to the toolbar. After pulling a new version, click the extension's reload icon there; Chrome doesn't update unpacked extensions by itself.
 
 ## Use
 
 - **Capture:** click the button on a job advert. The badge shows ✓ when the job is queued, `dup` when that URL is already in your list (nothing is added; delete the old job first to capture it again), and ✗ when the server isn't running. Expand any "show more" section first, because only text that's on the page gets captured.
+
+  If extraction finds only part of an advert (e.g. the description hadn't loaded yet), the job stops with **Incomplete capture** instead of being scored on half an advert. Open the advert (the job page links it), let it load, and capture it again: the new capture replaces the old one and the job carries on, instead of being refused as `dup`. Pasting the advert's text with the same URL does the same.
 - **No web page?** Use **Paste a job advert** on the dashboard.
 - **Nothing runs on its own:** a capture lands as **New**. **Score** extracts the advert and gives a **match score** (0–100: how well your profile fits, with must-haves met/partial/missing and the biggest gap), then waits at **Ready to tailor**. Click **Tailor** on the jobs worth it; sort the list by **Match** to pick. (Setting `tailorAutomatically` makes tailoring follow scoring.)
-- **Manage the queue:** the strip at the top of the job list shows the running job (with **Stop**) and the waiting ones in order (**Run next**, **Hold**). **Pause queue** lets the running job finish and starts nothing new until you resume. Held or stopped jobs keep everything done so far and wait for **Resume** on their page.
+- **Manage the queue:** all AI work goes through one queue: processing jobs, salary estimates, company research and questions. The strip at the top of the job list shows it exactly as the server holds it: what's running (its step, model and time, with **Stop**) and what's waiting, in order. You can:
+  - move a waiting task up or down (**↑ ↓**), or to the front (**Run next**);
+  - **Run now**: start it straight away, whatever the pause and the limit;
+  - **Remove** a waiting task, or **Stop** a running one; a job either way goes on hold, keeping everything done so far, and waits for **Resume** on its page;
+  - set **At once**: how many tasks run at the same time (Run now and questions don't count);
+  - **Pause queue**: running tasks finish, and nothing new starts except Run now and questions.
+
+  The limit and the pause are kept across restarts, in `data/queue.json`. The same controls appear on a job's page, next to its processing, salary and company research.
 - **Adjust the result:** on a job's page, describe what to change; the job goes back into the queue. **Regenerate** tailors from scratch; **Re-extract** re-reads the capture.
 - **Pick a look:** the theme picker on a job's page re-renders its PDF in seconds, without calling Claude. **Download PDF** saves it as `Your_Name_CV.pdf`. Two themes ship in [`themes/`](themes/README.md); add your own in `data/themes/`.
 - **Tune the tailoring:** **Settings** sets the defaults for every job: length (target and limit in pages), the **Fit for This Role** block (the advert's top must-haves, each with one line of proof, which with the summary and skills fills page 1 so experience starts on page 2), how many years and roles get full detail, bullets per role, how earlier roles appear, how many projects and awards, and free-text instructions. Each job's **Tailoring** card can override any of them for that job. A job page warns when its PDF exceeds the page limit.
 - **Salary:** extraction reads out any pay the advert states (each contract type separately, e.g. B2B and employment, with the advert's own words). When it states none, **Estimate salary** on the job's page searches job boards, the company's other adverts and salary reports, and gives a range with its confidence, sources, and where you'd likely land in it. The two are kept apart and always labelled: a figure **from the advert** has a solid green frame; an **estimate** has a dashed amber one, a `~`, and its confidence. In the job list, estimates show as `~40–55k PLN/mo est.`. When the advert does state pay, **Compare with the market** estimates it independently and says how the two compare.
 - **Company:** the job's **Company** tab has **Research company**: what it does, size and money, ownership, engineering, employee reviews, recent news, green and red flags, questions worth asking, all with sources. The profile belongs to the company, not the job, so every job there shows it (legal-form endings are ignored: "Acme Sp. z o.o." and "Acme" share one).
-- **Ask anything:** the job's **Ask** tab is a conversation with Claude about that job: whether to apply, what the interviews will cover, what to ask, how to handle a gap, or "speculate: why is this role open?". It sees the advert, your resume and background, the match, the salary, the company profile and your application log, and can search the web. Nothing is saved: the conversation lasts until you reload the page. Salary estimates and company research run in the background (a minute or a few) beside the processing queue, so they never hold up tailoring.
+- **Ask anything:** the job's **Ask** tab is a conversation with Claude about that job: whether to apply, what the interviews will cover, what to ask, how to handle a gap, or "speculate: why is this role open?". It sees the advert, your resume and background, the match, the salary, the company profile and your application log, and can search the web. Nothing is saved: the conversation lasts until you reload the page. Questions start at once, even when the queue is full or paused, and show in the queue while they're answered. Salary estimates and company research wait in the queue like any other task, and take a minute or a few.
 - **Track it:** set the application status as things progress, and log what happens in the job's Application card: *They confirmed*, *Recruiter reached out*, *Interview scheduled/done*, *I followed up*, *Rejected*, *Offer*, or a note, each with a date. Applied jobs where the employer hasn't responded since are tagged **no reply · Nd**, and the **No reply** filter lists them.
 
-Jobs run one at a time. Extraction takes under a minute, and tailoring a few minutes.
+Up to four AI tasks run at once by default (**At once** on the queue strip). Extraction takes under a minute, and tailoring a few minutes.
 
 ## Your data
 
@@ -53,6 +62,7 @@ data/                                  ignored by this repo
   background/                          optional: any .md/.txt files with extra career material
   tailoring.json                       tailoring settings (created on first run; edit here or on the Settings page)
   settings.json                        optional server overrides (see Configuration)
+  queue.json                           the queue's At once limit and pause (written by the dashboard)
   applications/
     _inbox/<id>/                       until extraction knows company and role
     2026-10-01-acme-staff-engineer/    afterwards (-2, -3 … if the name is taken)
@@ -116,8 +126,9 @@ Defaults live in `src/Server/appsettings.json`, under `JobHunting`. To override 
 | `Claude:Salary`, `Claude:Company` | `claude-opus-5-5`, effort `high`, tools `WebSearch,WebFetch` | salary estimates and company research |
 | `Claude:Chat` | `claude-opus-5-5`, effort `medium`, tools `WebSearch,WebFetch` | the Ask tab; lower effort keeps answers quick |
 | `Claude:<step>:Tools` | none, except the three above | built-in tools a step may use; `""` turns web access off |
+| `Claude:<step>:Provider` | `claude-cli` | which model provider runs the step: an `IModelBackend` registered in `Program.cs` |
 | `Claude:TimeoutMinutes` | `20` | per CLI call; a stuck call is killed and the job marked Failed |
-| `Workers` | `4` | how many jobs are processed at the same time |
+| `Workers` | `4` | how many AI tasks run at the same time, until you set **At once** on the dashboard (then `data/queue.json` wins) |
 | `Render:Theme` | `classic` | default PDF theme |
 | `Render:ChromePath` | found automatically | Chrome or Edge executable |
 
@@ -126,7 +137,8 @@ Environment variables override both files, e.g. `JobHunting__Claude__Tailor__Eff
 ## Layout
 
 ```
-src/Server/      ASP.NET Core 10: API, queue worker, Claude engine, PDF rendering; serves the web UI
+src/Server/      ASP.NET Core 10: API, the AI engine (one queue for all AI work; pluggable model providers, the Claude CLI
+                 first), PDF rendering; serves the web UI
 src/web/         React + Vite: the dashboard, and print.html (the resume page the PDF is printed from)
 src/extension/   Chrome extension: the capture button
 prompts/         the engine's instructions: extract, match, tailor, review; salary, company, chat

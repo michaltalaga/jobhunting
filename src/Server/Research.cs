@@ -1,22 +1,20 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 
 namespace JobHunting.Server;
 
-public enum ResearchKind { Salary, Company }
-
 /// <summary>
 /// Research you start from a job's page: a salary estimate, or a profile of the company. Claude searches the web, and
 /// the result is saved: the salary on the job, the company profile in data/companies/ for every job at that company.
+/// Each runs as a task of the <see cref="AiEngine"/>, which makes its model call.
 /// </summary>
 public sealed class JobResearch(
-    JobStore store, CompanyStore companies, ClaudeRunner claude, Paths paths, IOptions<JobHuntingOptions> options)
+    JobStore store, CompanyStore companies, Paths paths, IOptions<JobHuntingOptions> options)
 {
-    public async Task EstimateSalaryAsync(string id, CancellationToken ct)
+    public async Task EstimateSalaryAsync(AiTaskContext task)
     {
+        var id = task.JobId;
         if (store.Get(id) is not { } job) return;
         var (s, folder) = job;
         var spec = Files.ReadIfExists(Path.Combine(folder, "spec.md"))
@@ -34,8 +32,7 @@ public sealed class JobResearch(
         input.AppendLine("Estimate the pay for this job.");
 
         var step = options.Value.Claude.Salary;
-        var result = await claude.RunAsync(paths.Prompt("salary.md"), input.ToString(), step, ct);
-        store.RecordRun(id, "salary", step, result);
+        var result = await task.CallAsync("salary", paths.Prompt("salary.md"), input.ToString(), step);
 
         var json = TaggedOutput.Get(result.Text, "salary_json")
             ?? throw new InvalidOperationException("Claude's answer had no <salary_json> block.");
@@ -60,8 +57,9 @@ public sealed class JobResearch(
         });
     }
 
-    public async Task ResearchCompanyAsync(string id, CancellationToken ct)
+    public async Task ResearchCompanyAsync(AiTaskContext task)
     {
+        var id = task.JobId;
         if (store.Get(id) is not { } job) return;
         var (s, folder) = job;
         if (CompanyStore.Key(s.Company) is not { } key)
@@ -77,8 +75,7 @@ public sealed class JobResearch(
             .AppendLine("Research this company for the candidate.");
 
         var step = options.Value.Claude.Company;
-        var result = await claude.RunAsync(paths.Prompt("company.md"), input.ToString(), step, ct);
-        store.RecordRun(id, "company", step, result);
+        var result = await task.CallAsync("company", paths.Prompt("company.md"), input.ToString(), step);
 
         var json = TaggedOutput.Get(result.Text, "company_json")
             ?? throw new InvalidOperationException("Claude's answer had no <company_json> block.");
@@ -223,96 +220,4 @@ public sealed class CompanyStore(Paths paths, ILogger<CompanyStore> logger)
     }
 
     private string FileFor(string key) => Path.Combine(paths.Companies, key + ".json");
-}
-
-/// <summary>Research waiting to run. Separate from the processing queue, so it never holds up scoring or tailoring.</summary>
-public sealed class ResearchQueue
-{
-    private readonly Channel<(string Id, ResearchKind Kind)> _channel = Channel.CreateUnbounded<(string, ResearchKind)>();
-    private readonly Lock _gate = new();
-    private readonly HashSet<(string, ResearchKind)> _queued = [];
-
-    public bool Enqueue(string id, ResearchKind kind)
-    {
-        lock (_gate)
-            if (!_queued.Add((id, kind))) return false;
-        _channel.Writer.TryWrite((id, kind));
-        return true;
-    }
-
-    public async IAsyncEnumerable<(string Id, ResearchKind Kind)> ReadAllAsync([EnumeratorCancellation] CancellationToken ct)
-    {
-        await foreach (var item in _channel.Reader.ReadAllAsync(ct))
-        {
-            lock (_gate) _queued.Remove(item);
-            yield return item;
-        }
-    }
-
-    /// <summary>The job's status for this kind of research; null means idle.</summary>
-    public static ResearchStatus? Status(JobState s, ResearchKind kind) => kind == ResearchKind.Salary ? s.SalaryResearch : s.CompanyResearch;
-
-    public static void SetStatus(JobState s, ResearchKind kind, ResearchStatus? status)
-    {
-        if (kind == ResearchKind.Salary) s.SalaryResearch = status;
-        else s.CompanyResearch = status;
-    }
-}
-
-/// <summary>Runs requested research, several at a time: each is one Claude call that mostly waits on the web.</summary>
-public sealed class ResearchWorker(
-    JobStore store, ResearchQueue queue, JobResearch research, IOptions<JobHuntingOptions> options, ILogger<ResearchWorker> logger)
-    : BackgroundService
-{
-    protected override async Task ExecuteAsync(CancellationToken ct)
-    {
-        // Research that was waiting or running when the server stopped starts again.
-        foreach (var job in store.List())
-            foreach (var (kind, status) in new[] { (ResearchKind.Salary, job.SalaryResearch), (ResearchKind.Company, job.CompanyResearch) })
-                if (status?.State is ResearchState.Queued or ResearchState.Running)
-                {
-                    store.Update(job.Id, s => ResearchQueue.SetStatus(s, kind, new ResearchStatus(ResearchState.Queued)));
-                    queue.Enqueue(job.Id, kind);
-                }
-
-        var slots = new SemaphoreSlim(Math.Max(1, options.Value.Workers));
-        await foreach (var (id, kind) in queue.ReadAllAsync(ct))
-        {
-            await slots.WaitAsync(ct);
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await RunAsync(id, kind, ct);
-                }
-                finally
-                {
-                    slots.Release();
-                }
-            }, CancellationToken.None);
-        }
-    }
-
-    private async Task RunAsync(string id, ResearchKind kind, CancellationToken ct)
-    {
-        if (store.Update(id, s => ResearchQueue.SetStatus(s, kind, new ResearchStatus(ResearchState.Running))) is null)
-            return; // deleted while queued
-        logger.LogInformation("Job {Id}: {Kind} research started", id, kind);
-        try
-        {
-            // On success the step itself clears the status, in the same update that saves the result.
-            if (kind == ResearchKind.Salary) await research.EstimateSalaryAsync(id, ct);
-            else await research.ResearchCompanyAsync(id, ct);
-            logger.LogInformation("Job {Id}: {Kind} research finished", id, kind);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            // shutting down; it starts again on next start
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Job {Id}: {Kind} research failed", id, kind);
-            store.Update(id, s => ResearchQueue.SetStatus(s, kind, new ResearchStatus(ResearchState.Failed, ex.Message)));
-        }
-    }
 }

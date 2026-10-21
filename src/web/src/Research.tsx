@@ -1,6 +1,7 @@
 import { Fragment, useState } from 'react';
 import { api, type CompanyProfile, type JobDetail, type JobSummary, type ResearchStatus, type SalaryEstimate } from './api';
 import { useJobs } from './jobs';
+import { TaskControls } from './Queue';
 import { ExternalMarkdown, SourceList, formatDate, formatDateTime, formatPay, hostOf } from './ui';
 
 const isRunning = (r: ResearchStatus | null | undefined) => r?.state === 'queued' || r?.state === 'running';
@@ -50,6 +51,7 @@ export function SalaryCard({ job, detail }: { job: JobSummary; detail: JobDetail
           <span className="spinner" aria-hidden /> {research?.state === 'queued' ? 'Waiting to estimate…' : 'Estimating: searching job boards and salary reports…'}
         </p>
       )}
+      <TaskControls jobId={job.id} kind="salary" />
       {research?.state === 'failed' && <p className="alert error">Estimate failed: {research.error}</p>}
       {extracted && !running && (
         <button className={advertised || estimate ? 'secondary small' : 'small'} onClick={start}>
@@ -138,6 +140,7 @@ export function CompanyPanel({ job, detail }: { job: JobSummary; detail: JobDeta
           </button>
         )}
       </div>
+      <TaskControls jobId={job.id} kind="company" />
       {research?.state === 'failed' && <p className="alert error">Research failed: {research.error}</p>}
       {error && <p className="alert error">{error}</p>}
       {profile && <Profile profile={profile} />}

@@ -13,13 +13,10 @@ interface JobsContextValue {
 
 const JobsContext = createContext<JobsContextValue | null>(null);
 
-const emptyQueue: QueueState = { paused: false, running: [], waiting: [] };
+const emptyQueue: QueueState = { paused: false, maxParallel: 1, items: [] };
 
-/** Servers before multi-worker support sent `running` as one id (or null); accept both. */
-const normalizeQueue = (q: QueueState): QueueState => {
-  const running = q.running as unknown;
-  return { ...q, running: Array.isArray(running) ? running : typeof running === 'string' ? [running] : [] };
-};
+/** Servers before the AI engine sent running and waiting job ids instead of items; show nothing rather than break. */
+const normalizeQueue = (q: QueueState): QueueState => ({ ...emptyQueue, ...q, items: Array.isArray(q.items) ? q.items : [] });
 
 /** Keeps every job summary and the queue in memory, live-updated from the server's event stream. */
 export function JobsProvider({ children }: { children: ReactNode }) {

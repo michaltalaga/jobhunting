@@ -101,9 +101,42 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
         }
     }
 
+    /// <summary>
+    /// Replaces a job's capture with a new one of the same advert, when the old one was incomplete or hasn't been read
+    /// yet (new, or failed before a spec was extracted). A job that failed goes back in the queue (the caller enqueues it);
+    /// a new one stays new. Null when the job's capture is fine as it is: then the new one is just a duplicate.
+    /// </summary>
+    public JobSummary? Recapture(string id, string text, string? html)
+    {
+        lock (_gate)
+        {
+            if (!_jobs.TryGetValue(id, out var e)) return null;
+            var s = e.State;
+            var unread = !File.Exists(Path.Combine(e.Folder, "spec.md")) && s.Status is ProcessingStatus.New or ProcessingStatus.Failed;
+            if (s.CaptureIncomplete is null && !unread) return null;
+
+            Files.WriteAtomic(Path.Combine(e.Folder, "page.txt"), text);
+            var htmlPath = Path.Combine(e.Folder, "page.html");
+            if (html is not null) Files.WriteAtomic(htmlPath, html);
+            else File.Delete(htmlPath); // pasted text: the old page's HTML no longer matches it
+        }
+        return Update(id, s =>
+        {
+            s.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "recaptured", s.CaptureIncomplete));
+            s.CaptureIncomplete = null;
+            s.Error = null;
+            if (s.Status == ProcessingStatus.Failed) s.Status = ProcessingStatus.Queued;
+        });
+    }
+
     public IReadOnlyList<JobSummary> List()
     {
         lock (_gate) return _jobs.Values.Select(Summarize).OrderByDescending(j => j.CapturedAt).ToList();
+    }
+
+    public JobSummary? Summary(string id)
+    {
+        lock (_gate) return _jobs.TryGetValue(id, out var e) ? Summarize(e) : null;
     }
 
     /// <summary>A copy of the job's state, safe to read outside the lock.</summary>
@@ -142,7 +175,7 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
     }
 
     /// <summary>Adds a Claude call to the job's run log (duration and cost).</summary>
-    public void RecordRun(string id, string step, ClaudeStepOptions options, ClaudeResult result) =>
+    public void RecordRun(string id, string step, ClaudeStepOptions options, ModelResult result) =>
         Update(id, s => s.Runs.Add(new ClaudeRun(step, DateTimeOffset.Now, result.DurationMs, result.CostUsd, options.Model, options.Effort)));
 
     /// <summary>
@@ -261,6 +294,7 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
             s.ClosingDate,
             s.Status,
             s.Error,
+            s.CaptureIncomplete,
             s.ApplicationStatus,
             s.Timeline.LastOrDefault(t => t.Event.StartsWith("application.", StringComparison.Ordinal))?.At,
             s.Timeline.FirstOrDefault(t => t.Event.StartsWith("application.", StringComparison.Ordinal)

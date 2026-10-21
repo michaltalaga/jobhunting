@@ -7,7 +7,10 @@ public sealed class JobHuntingOptions
     /// <summary>Repository root, relative to the server's content root.</summary>
     public string RepoRoot { get; set; } = "../..";
 
-    /// <summary>How many jobs are processed at the same time.</summary>
+    /// <summary>
+    /// How many queued AI tasks run at the same time, until you change it on the dashboard (saved in data/queue.json).
+    /// Run now and questions don't count against it.
+    /// </summary>
     public int Workers { get; set; } = 1;
 
     // The paths below are relative to RepoRoot. Everything personal lives under data/.
@@ -46,6 +49,9 @@ public sealed class ClaudeStepOptions
 
     /// <summary>Built-in tools the step may use, comma-separated (e.g. "WebSearch,WebFetch"). Empty: none.</summary>
     public string Tools { get; set; } = "";
+
+    /// <summary>Which model provider runs the step: the Name of a registered <see cref="IModelBackend"/>.</summary>
+    public string Provider { get; set; } = ClaudeCli.ProviderName;
 }
 
 public sealed class RenderOptions

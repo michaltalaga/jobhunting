@@ -33,6 +33,7 @@ You extract a job advert from a captured web page.
    - `salary`: the pay the advert states, or null when it states no figures ("competitive salary", "attractive package" and the like are not figures). Never estimate or infer pay here.
      - `ranges`: one entry per contract type or pay component the advert lists (e.g. B2B and employment contract, or base and bonus). `min` and `max` are plain numbers in the currency's units (`18000`, not "18k" or "18 000"); use the same number for both when one figure is given, and null for an open end ("up to 24 000": min null). `currency` is the ISO code (PLN, EUR, USD, GBP). `period` is one of `hour`, `day`, `month`, `year`. `contract` names the contract type and net/gross as the advert does, e.g. "B2B, net + VAT", "employment (UoP), gross"; null if it doesn't say.
      - `quote`: the advert's own words about pay, verbatim.
+   - `incomplete`: null when the capture holds the advert. Otherwise one sentence saying what's missing, when the description is absent: only the header or top card (title, company, location, Apply/Save buttons) is followed straight by page chrome, footer or other jobs, with no "About the job", responsibilities or requirements. A "… more" or "See more" button is no sign of a cut: the full text is usually on the page behind it. A genuinely short advert, or one that points elsewhere for details ("apply on our site"), is not incomplete either. Still fill in everything else and `<spec>` with what is there.
    - If the capture contains no job advert (a login wall, an error page, a search page with no job open, an expired listing without a description), set `found` to false, give a one-sentence `reason`, set the other fields to null and leave `<spec>` empty.
 
 # Output
@@ -40,7 +41,7 @@ You extract a job advert from a captured web page.
 Output exactly these two blocks and nothing else: no preamble, no code fences around them.
 
 <meta>
-{"found": true, "reason": null, "company": "…", "role": "…", "location": "…",
+{"found": true, "reason": null, "incomplete": null, "company": "…", "role": "…", "location": "…",
  "recruiter": {"name": "…", "title": "…", "profileUrl": "…", "email": null, "phone": null},
  "postedDate": "yyyy-MM-dd", "closingDate": null,
  "salary": {"ranges": [{"min": 18000, "max": 24000, "currency": "PLN", "period": "month", "contract": "B2B, net + VAT"}],

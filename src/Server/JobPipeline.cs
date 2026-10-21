@@ -8,10 +8,10 @@ namespace JobHunting.Server;
 /// <summary>
 /// Moves one job forward until there is nothing left to do. The next step is always derived from
 /// what is on disk, so a job interrupted by a crash or restart resumes where it stopped.
+/// Runs as a Process task of the <see cref="AiEngine"/>, which makes its model calls.
 /// </summary>
 public sealed class JobPipeline(
     JobStore store,
-    ClaudeRunner claude,
     TailoringSettings tailoring,
     Paths paths,
     IOptions<JobHuntingOptions> options,
@@ -24,6 +24,8 @@ public sealed class JobPipeline(
     private sealed record ExtractMeta(
         bool Found,
         string? Reason,
+        /// <summary>What's missing when the page held the advert only in part (description not loaded, or cut at "… more").</summary>
+        string? Incomplete,
         string? Company,
         string? Role,
         string? Location,
@@ -32,8 +34,9 @@ public sealed class JobPipeline(
         string? ClosingDate,
         AdvertisedSalary? Salary);
 
-    public async Task RunAsync(string id, CancellationToken ct)
+    public async Task RunAsync(AiTaskContext task)
     {
+        var (id, ct) = (task.JobId, task.Token);
         while (true)
         {
             var job = store.Get(id);
@@ -56,15 +59,15 @@ public sealed class JobPipeline(
             {
                 switch (step)
                 {
-                    case Step.Extract: await ExtractAsync(id, state, folder, ct); break;
-                    case Step.Match: await MatchAsync(id, state, folder, ct); break;
-                    case Step.Tailor: await TailorAsync(id, state, folder, ct); break;
-                    case Step.Review: await ReviewAsync(id, state, folder, ct); break;
+                    case Step.Extract: await ExtractAsync(id, state, folder, task, ct); break;
+                    case Step.Match: await MatchAsync(id, state, folder, task, ct); break;
+                    case Step.Tailor: await TailorAsync(id, state, folder, task, ct); break;
+                    case Step.Review: await ReviewAsync(id, state, folder, task, ct); break;
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                throw; // stopped from the dashboard or shutting down; the worker decides which
+                throw; // stopped from the queue or shutting down; the engine decides which
             }
             catch (Exception ex)
             {
@@ -96,7 +99,7 @@ public sealed class JobPipeline(
         return Step.None; // PDFs are rendered only on request, in their own queue (RenderWorker)
     }
 
-    private async Task ExtractAsync(string id, JobState s, string folder, CancellationToken ct)
+    private async Task ExtractAsync(string id, JobState s, string folder, AiTaskContext task, CancellationToken ct)
     {
         store.Update(id, x => { x.Status = ProcessingStatus.Extracting; x.Error = null; });
 
@@ -119,8 +122,7 @@ public sealed class JobPipeline(
             .ToString();
 
         var step = options.Value.Claude.Extract;
-        var result = await claude.RunAsync(paths.Prompt("extract.md"), input, step, ct);
-        store.RecordRun(id, "extract", step, result);
+        var result = await task.CallAsync("extract", paths.Prompt("extract.md"), input, step);
 
         var metaJson = TaggedOutput.Get(result.Text, "meta")
             ?? throw new InvalidOperationException("Claude's answer had no <meta> block.");
@@ -142,16 +144,23 @@ public sealed class JobPipeline(
             x.ClosingDate = IsoDate(meta.ClosingDate);
             // The advert's own figures; an earlier estimate stays beside them.
             x.Salary = Salaries.Combine(Salaries.Clean(meta.Salary), x.Salary?.Estimate);
+            x.CaptureIncomplete = string.IsNullOrWhiteSpace(meta.Incomplete) ? null : meta.Incomplete.Trim();
         });
-        await Files.WriteAtomicAsync(Path.Combine(folder, "spec.md"), spec.Trim() + "\n", ct);
         store.MoveToFinalFolder(id);
+
+        // Scoring or tailoring half an advert would mislead: stop here, without a spec, until it's captured again.
+        if (!string.IsNullOrWhiteSpace(meta.Incomplete))
+            throw new InvalidOperationException(
+                $"Incomplete capture: {meta.Incomplete.Trim()} Open the advert, let it load fully, then capture it again: " +
+                "the new capture replaces this one.");
+        await Files.WriteAtomicAsync(Path.Combine(folder, "spec.md"), spec.Trim() + "\n", ct);
     }
 
     private static string? IsoDate(string? value) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", out var date) ? date.ToString("yyyy-MM-dd") : null;
 
     /// <summary>First tailoring, or a revision of the current resume when change requests are pending.</summary>
-    private async Task TailorAsync(string id, JobState s, string folder, CancellationToken ct)
+    private async Task TailorAsync(string id, JobState s, string folder, AiTaskContext task, CancellationToken ct)
     {
         store.Update(id, x => { x.Status = ProcessingStatus.Tailoring; x.Error = null; });
 
@@ -190,8 +199,7 @@ public sealed class JobPipeline(
             : "Tailor the resume to this job advert.");
 
         var step = options.Value.Claude.Tailor;
-        var result = await claude.RunAsync(paths.Prompt("tailor.md"), input.ToString(), step, ct);
-        store.RecordRun(id, current is null ? "tailor" : "revise", step, result);
+        var result = await task.CallAsync(current is null ? "tailor" : "revise", paths.Prompt("tailor.md"), input.ToString(), step);
 
         var resumeJson = TaggedOutput.Get(result.Text, "resume_json")
             ?? throw new InvalidOperationException("Claude's answer had no <resume_json> block.");
@@ -224,7 +232,7 @@ public sealed class JobPipeline(
     /// The pre-send review: an HR-consultant pass over the rendered resume, fact-checked against the sources.
     /// Its fixes become a hidden change request, which the next step applies once.
     /// </summary>
-    private async Task ReviewAsync(string id, JobState s, string folder, CancellationToken ct)
+    private async Task ReviewAsync(string id, JobState s, string folder, AiTaskContext task, CancellationToken ct)
     {
         store.Update(id, x => { x.Status = ProcessingStatus.Reviewing; x.Error = null; });
 
@@ -246,8 +254,7 @@ public sealed class JobPipeline(
         input.AppendLine("Review this resume for this job.");
 
         var step = options.Value.Claude.Review;
-        var result = await claude.RunAsync(paths.Prompt("review.md"), input.ToString(), step, ct);
-        store.RecordRun(id, "review", step, result);
+        var result = await task.CallAsync("review", paths.Prompt("review.md"), input.ToString(), step);
 
         var review = TaggedOutput.Get(result.Text, "review")
             ?? throw new InvalidOperationException("Claude's review had no <review> block.");
@@ -266,7 +273,7 @@ public sealed class JobPipeline(
     }
 
     /// <summary>How well the candidate's profile fits the advert, before any tailoring.</summary>
-    private async Task MatchAsync(string id, JobState s, string folder, CancellationToken ct)
+    private async Task MatchAsync(string id, JobState s, string folder, AiTaskContext task, CancellationToken ct)
     {
         store.Update(id, x => { x.Status = ProcessingStatus.Scoring; x.Error = null; });
 
@@ -280,8 +287,7 @@ public sealed class JobPipeline(
              .AppendLine("Score the candidate's fit for this job.");
 
         var step = options.Value.Claude.Match;
-        var result = await claude.RunAsync(paths.Prompt("match.md"), input.ToString(), step, ct);
-        store.RecordRun(id, "match", step, result);
+        var result = await task.CallAsync("match", paths.Prompt("match.md"), input.ToString(), step);
 
         if (!int.TryParse(TaggedOutput.Get(result.Text, "score")?.Trim(), out var score))
             throw new InvalidOperationException("Claude's answer had no numeric <score>.");
@@ -321,76 +327,4 @@ public static class PromptInput
 
     /// <summary>A tailored resume as single-line JSON: the same content in fewer tokens.</summary>
     public static string SingleLine(string json) => JsonNode.Parse(json)?.ToJsonString(Json.Prompt) ?? json;
-}
-
-public sealed class JobWorker(
-    JobStore store, JobQueue queue, JobPipeline pipeline, IOptions<JobHuntingOptions> options, ILogger<JobWorker> logger) : BackgroundService
-{
-    protected override Task ExecuteAsync(CancellationToken ct)
-    {
-        // On start, only jobs that were queued or mid-step resume. Nothing else is started automatically:
-        // finished, ready-to-tailor, failed and held jobs wait for you.
-        foreach (var job in store.List()
-                     .Where(j => j.Status is ProcessingStatus.Queued or ProcessingStatus.Extracting or ProcessingStatus.Scoring
-                         or ProcessingStatus.Tailoring or ProcessingStatus.Rendering or ProcessingStatus.Reviewing)
-                     .OrderBy(j => j.CapturedAt))
-        {
-            if (job.Status != ProcessingStatus.Queued)
-                store.Update(job.Id, s => s.Status = ProcessingStatus.Queued); // interrupted by the restart
-            queue.Enqueue(job.Id);
-        }
-
-        // Several workers share the queue; it never hands the same job to two of them.
-        var workers = Math.Max(1, options.Value.Workers);
-        logger.LogInformation("Starting {Workers} worker(s)", workers);
-        return Task.WhenAll(Enumerable.Range(1, workers).Select(n => WorkAsync(n, ct)));
-    }
-
-    private async Task WorkAsync(int worker, CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            string id;
-            CancellationToken jobToken;
-            try
-            {
-                (id, jobToken) = await queue.NextAsync(ct);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-
-            var started = DateTimeOffset.Now;
-            logger.LogInformation("Worker {Worker} picked up job {Id}", worker, id);
-            try
-            {
-                await pipeline.RunAsync(id, jobToken);
-                logger.LogInformation("Worker {Worker} finished job {Id} in {Seconds:0}s", worker, id, (DateTimeOffset.Now - started).TotalSeconds);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return; // shutting down; the job resumes on next start
-            }
-            catch (OperationCanceledException)
-            {
-                // Stopped from the dashboard: keep everything done so far and wait for Resume.
-                logger.LogInformation("Job {Id} stopped from the dashboard after {Seconds:0}s", id, (DateTimeOffset.Now - started).TotalSeconds);
-                store.Update(id, s =>
-                {
-                    s.Status = ProcessingStatus.OnHold;
-                    s.Error = null;
-                    s.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "stopped"));
-                });
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Unexpected failure while processing job {Id}", id);
-            }
-            finally
-            {
-                queue.Finished(id);
-            }
-        }
-    }
 }

@@ -22,7 +22,7 @@ public static class Api
     {
         var api = app.MapGroup("/api");
 
-        api.MapGet("/setup", async (Paths paths, ClaudeRunner claude, ResumeRenderer renderer) =>
+        api.MapGet("/setup", async (Paths paths, ClaudeCli claude, ResumeRenderer renderer) =>
         {
             var problems = new List<string>();
             if (!File.Exists(paths.MasterResume))
@@ -64,7 +64,7 @@ public static class Api
         });
 
         // Overrides apply from the next tailoring run; Regenerate starts that run now.
-        api.MapPut("/jobs/{id}/tailoring", (string id, TailoringOverridesBody body, JobStore store, JobQueue queue) =>
+        api.MapPut("/jobs/{id}/tailoring", (string id, TailoringOverridesBody body, JobStore store, AiEngine engine) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (body.Regenerate && IsBusy(current.State)) return Results.Conflict("The job is being processed.");
@@ -74,7 +74,7 @@ public static class Api
                 s.Tailoring = overrides.Count > 0 ? overrides : null;
                 s.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "tailoring.changed", overrides.ToJsonString()));
             });
-            return body.Regenerate ? Redo(id, store, queue, "regenerated", ["resume.json", "notes.md", "resume.pdf"]) : Results.Ok(job);
+            return body.Regenerate ? Redo(id, store, engine, "regenerated", ["resume.json", "notes.md", "resume.pdf"]) : Results.Ok(job);
         });
 
         // Only records the choice: an existing PDF stays (shown as out of date) until you render again.
@@ -106,27 +106,29 @@ public static class Api
             return Results.Ok(job);
         });
 
-        api.MapPost("/jobs/capture", (CaptureRequest request, JobStore store) =>
+        api.MapPost("/jobs/capture", (CaptureRequest request, JobStore store, AiEngine engine) =>
         {
             var frames = request.Frames ?? [];
             var top = frames.FirstOrDefault(f => f.IsTop) ?? frames.FirstOrDefault();
             var text = Capture.CombineText(frames);
             if (string.IsNullOrWhiteSpace(text)) return Results.BadRequest("The captured page has no text.");
 
+            var html = top?.Html is { } h ? Capture.StripHtml(h) : null;
             var job = store.Create(JobSource.Extension, Capture.CleanUrl(request.Url ?? top?.Url), request.Title ?? top?.Title, text,
-                top?.Html is { } html ? Capture.StripHtml(html) : null, out var created);
-            return Results.Ok(Created(job, created));
+                html, out var created);
+            return Results.Ok(created ? Created(job, true) : RecaptureOrDuplicate(job, text, html, store, engine));
         });
 
-        api.MapPost("/jobs/paste", (PasteRequest request, JobStore store) =>
+        // Pasting text for an advert whose capture came out incomplete replaces that capture, as capturing again does.
+        api.MapPost("/jobs/paste", (PasteRequest request, JobStore store, AiEngine engine) =>
         {
             if (string.IsNullOrWhiteSpace(request.Text)) return Results.BadRequest("Paste the job advert text.");
             var url = string.IsNullOrWhiteSpace(request.Url) ? null : Capture.CleanUrl(request.Url);
             var job = store.Create(JobSource.Paste, url, null, request.Text.Trim(), null, out var created);
-            return Results.Ok(Created(job, created));
+            return Results.Ok(created ? Created(job, true) : RecaptureOrDuplicate(job, request.Text.Trim(), null, store, engine));
         });
 
-        api.MapPost("/jobs/{id}/changes", (string id, ChangeRequestBody body, JobStore store, JobQueue queue) =>
+        api.MapPost("/jobs/{id}/changes", (string id, ChangeRequestBody body, JobStore store, AiEngine engine) =>
         {
             if (string.IsNullOrWhiteSpace(body.Text)) return Results.BadRequest("Describe the change you want.");
             var job = store.Update(id, s =>
@@ -143,21 +145,21 @@ public static class Api
             if (job is null) return Results.NotFound();
             // Enqueue even when the job is mid-flight: the worker re-checks for pending changes. A held job keeps
             // its change for when it's resumed.
-            if (job.Status != ProcessingStatus.OnHold) queue.Enqueue(id);
+            if (job.Status != ProcessingStatus.OnHold) engine.Enqueue(id, AiTaskKind.Process);
             return Results.Ok(job);
         });
 
         // ---- research and questions: the salary and the company profile are saved, a conversation is not ----
 
-        api.MapPost("/jobs/{id}/salary/estimate", (string id, JobStore store, ResearchQueue research) =>
-            StartResearch(id, ResearchKind.Salary, store, research));
+        api.MapPost("/jobs/{id}/salary/estimate", (string id, JobStore store, AiEngine engine) =>
+            StartResearch(id, AiTaskKind.Salary, store, engine));
 
-        api.MapPost("/jobs/{id}/company/research", (string id, JobStore store, ResearchQueue research) =>
-            StartResearch(id, ResearchKind.Company, store, research));
+        api.MapPost("/jobs/{id}/company/research", (string id, JobStore store, AiEngine engine) =>
+            StartResearch(id, AiTaskKind.Company, store, engine));
 
         // Streams the answer as server-sent events: "text" pieces, "thinking", "tool" calls (web searches, pages read),
-        // then "done" with the final text and cost, or "error". Closing the request stops Claude.
-        api.MapPost("/jobs/{id}/chat", async (string id, ChatRequest body, JobStore store, JobChat chat, HttpContext http) =>
+        // then "done" with the final text and cost, or "error". Closing the request, or removing it from the queue, stops it.
+        api.MapPost("/jobs/{id}/chat", async (string id, ChatRequest body, JobStore store, JobChat chat, AiEngine engine, HttpContext http) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (!File.Exists(Path.Combine(current.Folder, "spec.md"))) return Results.Conflict("The advert hasn't been extracted yet. Score the job first.");
@@ -177,12 +179,16 @@ public static class Api
             await http.Response.Body.FlushAsync(ct);
             try
             {
-                var answer = await chat.AnswerAsync(id, messages, e => Send(e.Type, e), ct);
+                var answer = await engine.RunInteractiveAsync(id, AiTaskKind.Chat, task => chat.AnswerAsync(task, messages, e => Send(e.Type, e)), ct);
                 await Send("done", new { answer.Text, answer.CostUsd, answer.DurationMs });
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 // stopped from the page, or the page went away
+            }
+            catch (OperationCanceledException)
+            {
+                await Send("error", new { message = "Stopped from the queue." });
             }
             catch (Exception ex)
             {
@@ -191,39 +197,41 @@ public static class Api
             return Results.Empty;
         });
 
-        // ---- queue management ----
+        // ---- the AI queue: every task, in order. Each can be removed, moved, or started now ----
 
-        api.MapGet("/queue", (JobQueue queue) => queue.State);
+        api.MapGet("/queue", (AiEngine engine) => engine.State);
 
-        api.MapPost("/queue/pause", (JobQueue queue) =>
+        api.MapPost("/queue/pause", (AiEngine engine) =>
         {
-            queue.SetPaused(true);
-            return queue.State;
+            engine.SetPaused(true);
+            return engine.State;
         });
 
-        api.MapPost("/queue/resume", (JobQueue queue) =>
+        api.MapPost("/queue/resume", (AiEngine engine) =>
         {
-            queue.SetPaused(false);
-            return queue.State;
+            engine.SetPaused(false);
+            return engine.State;
         });
 
-        // Queued: taken out of the queue. Running: its Claude call is stopped. Either way it ends up on hold.
-        api.MapPost("/jobs/{id}/hold", (string id, JobStore store, JobQueue queue) =>
+        api.MapPut("/queue/max-parallel", (MaxParallelBody body, AiEngine engine) =>
         {
-            if (store.Get(id) is not { } current) return Results.NotFound();
-            if (queue.StopRunning(id)) return Results.Accepted(); // the worker puts it on hold once it has stopped
-            var waiting = queue.Remove(id);
-            if (!waiting && current.State.Status != ProcessingStatus.Queued)
-                return Results.Conflict("Only queued or running jobs can be put on hold.");
-            var job = store.Update(id, s =>
-            {
-                s.Status = ProcessingStatus.OnHold;
-                s.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "held"));
-            });
-            return Results.Ok(job);
+            engine.SetMaxParallel(body.MaxParallel);
+            return engine.State;
         });
 
-        api.MapPost("/jobs/{id}/resume", (string id, JobStore store, JobQueue queue) =>
+        // Waiting: taken out of the queue. Running: stopped. A job either way goes on hold, keeping everything done so far.
+        api.MapPost("/queue/{taskId}/remove", (string taskId, AiEngine engine) =>
+            engine.Remove(taskId) ? Results.Ok(engine.State) : Results.NotFound("That task is no longer in the queue."));
+
+        // index: the new place among the waiting tasks, 0 = next.
+        api.MapPost("/queue/{taskId}/move", (string taskId, MoveBody body, AiEngine engine) =>
+            engine.Move(taskId, body.Index) ? Results.Ok(engine.State) : Results.Conflict("That task isn't waiting in the queue."));
+
+        // Starts it now, whatever the pause and the parallel limit.
+        api.MapPost("/queue/{taskId}/now", (string taskId, AiEngine engine) =>
+            engine.RunNow(taskId) ? Results.Ok(engine.State) : Results.Conflict("That task isn't waiting in the queue."));
+
+        api.MapPost("/jobs/{id}/resume", (string id, JobStore store, AiEngine engine) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (current.State.Status != ProcessingStatus.OnHold) return Results.Conflict("The job isn't on hold.");
@@ -232,7 +240,7 @@ public static class Api
                 s.Status = ProcessingStatus.Queued;
                 s.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "resumed"));
             });
-            queue.Enqueue(id);
+            engine.Enqueue(id, AiTaskKind.Process);
             return Results.Ok(job);
         });
 
@@ -259,7 +267,7 @@ public static class Api
             store.Update(id, s => s.ApplicationEvents.RemoveAll(e => e.Id == eventId)) is { } job ? Results.Ok(job) : Results.NotFound());
 
         // The go-ahead for a scored job's first tailoring.
-        api.MapPost("/jobs/{id}/tailor", (string id, JobStore store, JobQueue queue) =>
+        api.MapPost("/jobs/{id}/tailor", (string id, JobStore store, AiEngine engine) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (IsBusy(current.State)) return Results.Conflict("The job is being processed.");
@@ -270,12 +278,12 @@ public static class Api
                 s.Error = null;
                 s.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "tailor.requested"));
             });
-            queue.Enqueue(id);
+            engine.Enqueue(id, AiTaskKind.Process);
             return Results.Ok(job);
         });
 
         // (Re)compute the match score, e.g. for jobs captured before scoring existed or after editing your resume.
-        api.MapPost("/jobs/{id}/score", (string id, JobStore store, JobQueue queue) =>
+        api.MapPost("/jobs/{id}/score", (string id, JobStore store, AiEngine engine) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (IsBusy(current.State)) return Results.Conflict("The job is being processed.");
@@ -288,14 +296,11 @@ public static class Api
                     s.Status = ProcessingStatus.Queued;
                 s.Error = null;
             });
-            queue.Enqueue(id);
+            engine.Enqueue(id, AiTaskKind.Process);
             return Results.Ok(job);
         });
 
-        api.MapPost("/jobs/{id}/prioritize", (string id, JobQueue queue) =>
-            queue.MoveToFront(id) ? Results.Ok(queue.State) : Results.Conflict("The job isn't waiting in the queue."));
-
-        api.MapPost("/jobs/{id}/retry", (string id, JobStore store, JobQueue queue) =>
+        api.MapPost("/jobs/{id}/retry", (string id, JobStore store, AiEngine engine) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (current.State.Status != ProcessingStatus.Failed) return Results.Conflict("Only failed jobs can be retried.");
@@ -310,19 +315,19 @@ public static class Api
                 s.Status = ProcessingStatus.Queued;
                 s.Error = null;
             });
-            queue.Enqueue(id);
+            engine.Enqueue(id, AiTaskKind.Process);
             return Results.Ok(job);
         });
 
         // Tailor again from scratch: the pipeline sees no resume.json and redoes that step.
-        api.MapPost("/jobs/{id}/regenerate", (string id, JobStore store, JobQueue queue) =>
-            Redo(id, store, queue, "regenerated", ["resume.json", "notes.md", "resume.pdf"]));
+        api.MapPost("/jobs/{id}/regenerate", (string id, JobStore store, AiEngine engine) =>
+            Redo(id, store, engine, "regenerated", ["resume.json", "notes.md", "resume.pdf"]));
 
         // Extract again (e.g. to pick up recruiter and dates); the tailored resume is kept.
-        api.MapPost("/jobs/{id}/reextract", (string id, JobStore store, JobQueue queue) =>
-            Redo(id, store, queue, "reextracted", ["spec.md"]));
+        api.MapPost("/jobs/{id}/reextract", (string id, JobStore store, AiEngine engine) =>
+            Redo(id, store, engine, "reextracted", ["spec.md"]));
 
-        api.MapPost("/jobs/{id}/application-status", (string id, ApplicationStatusBody body, JobStore store, JobQueue queue) =>
+        api.MapPost("/jobs/{id}/application-status", (string id, ApplicationStatusBody body, JobStore store, AiEngine engine) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (body.Status != ApplicationStatus.Dropped)
@@ -330,7 +335,7 @@ public static class Api
 
             // Dropping: never process it again unless you start it yourself.
             if (IsBusy(current.State)) return Results.Conflict("The job is being processed. Stop it first.");
-            queue.Remove(id);
+            engine.Dequeue(id, AiTaskKind.Process);
             var folder = current.Folder;
             var job = store.Update(id, s =>
             {
@@ -343,11 +348,11 @@ public static class Api
             return Results.Ok(job);
         });
 
-        api.MapDelete("/jobs/{id}", (string id, JobStore store, JobQueue queue) =>
+        api.MapDelete("/jobs/{id}", (string id, JobStore store, AiEngine engine) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
             if (IsBusy(current.State)) return Results.Conflict("The job is being processed. Stop it first.");
-            queue.Remove(id);
+            engine.Forget(id);
             store.Delete(id);
             return Results.NoContent();
         });
@@ -377,22 +382,30 @@ public static class Api
     private static CreatedResponse Created(JobSummary job, bool created) =>
         created ? new CreatedResponse(job.Id, true, job.DuplicateOf) : new CreatedResponse(job.Id, false, [job.Id]);
 
+    /// <summary>
+    /// The advert is already in the list. If its capture was incomplete or hasn't been read yet, this one replaces it, and
+    /// a job that had failed on it goes back in the queue; otherwise it's a duplicate and nothing changes.
+    /// </summary>
+    private static CreatedResponse RecaptureOrDuplicate(JobSummary existing, string text, string? html, JobStore store, AiEngine engine)
+    {
+        if (store.Recapture(existing.Id, text, html) is not { } job) return Created(existing, false);
+        if (job.Status == ProcessingStatus.Queued) engine.Enqueue(job.Id, AiTaskKind.Process);
+        return new CreatedResponse(job.Id, false, [], Recaptured: true);
+    }
+
     /// <summary>Queues a salary estimate or company research. Both need the extracted advert; research also needs the company's name.</summary>
-    private static IResult StartResearch(string id, ResearchKind kind, JobStore store, ResearchQueue queue)
+    private static IResult StartResearch(string id, AiTaskKind kind, JobStore store, AiEngine engine)
     {
         if (store.Get(id) is not { } current) return Results.NotFound();
         var (state, folder) = current;
         if (!File.Exists(Path.Combine(folder, "spec.md"))) return Results.Conflict("The advert hasn't been extracted yet. Score the job first.");
-        if (kind == ResearchKind.Company && CompanyStore.Key(state.Company) is null) return Results.Conflict("The advert names no company to research.");
-        if (ResearchQueue.Status(state, kind)?.State is ResearchState.Queued or ResearchState.Running) return Results.Conflict("That's already running.");
-
-        var job = store.Update(id, s => ResearchQueue.SetStatus(s, kind, new ResearchStatus(ResearchState.Queued)));
-        queue.Enqueue(id, kind);
-        return Results.Ok(job);
+        if (kind == AiTaskKind.Company && CompanyStore.Key(state.Company) is null) return Results.Conflict("The advert names no company to research.");
+        if (!engine.Enqueue(id, kind)) return Results.Conflict("That's already in the queue.");
+        return Results.Ok(store.Summary(id));
     }
 
     /// <summary>Deletes a step's outputs and re-queues the job, which makes the pipeline redo that step.</summary>
-    private static IResult Redo(string id, JobStore store, JobQueue queue, string timelineEvent, string[] outputs)
+    private static IResult Redo(string id, JobStore store, AiEngine engine, string timelineEvent, string[] outputs)
     {
         if (store.Get(id) is not { } current) return Results.NotFound();
         if (IsBusy(current.State)) return Results.Conflict("The job is being processed.");
@@ -408,7 +421,7 @@ public static class Api
                 s.TailorApproved = true; // Regenerate is itself the go-ahead
             }
         });
-        queue.Enqueue(id);
+        engine.Enqueue(id, AiTaskKind.Process);
         return Results.Ok(job);
     }
 
