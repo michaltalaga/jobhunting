@@ -472,8 +472,9 @@ public static class Api
 
     /// <summary>Theme files (CSS, fonts, images), personal themes first. Outside /api so relative url()s in CSS work.</summary>
     public static void MapThemeFiles(this WebApplication app) =>
-        app.MapGet("/themes/{id}/{**file}", (string id, string file, ThemeCatalog themes) =>
+        app.MapGet("/themes/{id}/{**file}", (string id, string file, HttpContext http, ThemeCatalog themes) =>
         {
+            http.Response.Headers.CacheControl = "no-cache"; // an edited theme shows at once
             if (themes.Folder(id) is not { } folder) return Results.NotFound();
             var path = Path.GetFullPath(Path.Combine(folder, file));
             if (!path.StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))

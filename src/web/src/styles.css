@@ -289,12 +289,12 @@ details.disclosure ul, details.disclosure ol { padding-left: 1.2rem; margin: 0.3
 .flags .requirements { font-size: 0.88rem; }
 
 /* ATS & AI tab */
-.filters { display: grid; gap: 1.4rem; }
-.filters h3 { margin: 0 0 0.3rem; font-size: 1rem; }
-.filters p { margin: 0.3rem 0; }
-.filters ul { margin: 0.3rem 0 0.6rem; padding-left: 1.2rem; }
-.filters .requirements { padding-left: 0; font-size: 0.9rem; }
-.filters pre { white-space: pre-wrap; }
+.ats-check { display: grid; gap: 1.4rem; }
+.ats-check h3 { margin: 0 0 0.3rem; font-size: 1rem; }
+.ats-check p { margin: 0.3rem 0; }
+.ats-check ul { margin: 0.3rem 0 0.6rem; padding-left: 1.2rem; }
+.ats-check .requirements { padding-left: 0; font-size: 0.9rem; }
+.ats-check pre { white-space: pre-wrap; }
 .pre-line { white-space: pre-line; }
 
 /* questions about a job */

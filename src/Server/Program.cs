@@ -80,7 +80,15 @@ app.Use(async (context, next) =>
 // The dashboard is built into src/web/dist (see BuildSpa in the .csproj).
 var spaDir = Path.Combine(repoRoot, "src", "web", "dist");
 Directory.CreateDirectory(spaDir);
-var spa = new StaticFileOptions { FileProvider = new PhysicalFileProvider(spaDir) };
+var spa = new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(spaDir),
+    // Browsers must ask for the pages again: a kept one loads the scripts and styles of an older build.
+    OnPrepareResponse = file =>
+    {
+        if (file.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase)) file.Context.Response.Headers.CacheControl = "no-cache";
+    },
+};
 app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = spa.FileProvider });
 app.UseStaticFiles(spa);
 app.MapApi();

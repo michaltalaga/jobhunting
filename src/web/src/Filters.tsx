@@ -10,7 +10,7 @@ const PDF_WARNING = 'PDF text: ';
 /** How the resume does with the software that reads it first: what an ATS gets out of the PDF, and what an AI recruiter makes of it. */
 export function FiltersPanel({ job, detail }: { job: JobSummary; detail: JobDetail }) {
   return (
-    <div className="filters">
+    <div className="ats-check">
       <PdfCheck job={job} detail={detail} />
       <KeywordCheck job={job} detail={detail} />
       <RecruiterTestSection job={job} detail={detail} />

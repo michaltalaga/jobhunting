@@ -128,7 +128,8 @@ public sealed partial class ResumeRenderer(
     {
         var chrome = Chrome ?? throw new InvalidOperationException("Chrome was not found. Install it, or set JobHunting:Render:ChromePath.");
         var themeId = themes.Resolve(theme) ?? throw new InvalidOperationException("No themes found in themes/ or data/themes/.");
-        var url = $"{BaseUrl()}/print.html?job={Uri.EscapeDataString(jobId)}&theme={Uri.EscapeDataString(themeId)}";
+        // A new address each time: Chrome's profile outlives new versions, and would print the page it kept from an older one.
+        var url = $"{BaseUrl()}/print.html?job={Uri.EscapeDataString(jobId)}&theme={Uri.EscapeDataString(themeId)}&v={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
         var pdf = Path.Combine(folder, "resume.pdf");
         var tmp = Path.Combine(folder, "resume.tmp.pdf");
 

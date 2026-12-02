@@ -14,7 +14,8 @@ const theme = params.get('theme') ?? 'classic';
 function loadTheme() {
   const link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = `/themes/${encodeURIComponent(theme)}/theme.css`;
+  // The page's own version, so a browser doesn't style it with a theme it kept from before an edit.
+  link.href = `/themes/${encodeURIComponent(theme)}/theme.css?v=${encodeURIComponent(params.get('v') ?? '')}`;
   const loaded = new Promise((resolve) => (link.onload = link.onerror = resolve));
   document.head.appendChild(link);
   return loaded;
