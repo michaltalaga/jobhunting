@@ -147,6 +147,8 @@ public sealed class JobPipeline(
             x.CaptureIncomplete = string.IsNullOrWhiteSpace(meta.Incomplete) ? null : meta.Incomplete.Trim();
         });
         store.MoveToFinalFolder(id);
+        if (store.Get(id) is not { } moved) return; // deleted meanwhile
+        folder = moved.Folder; // the move took the job out of _inbox
 
         // Scoring or tailoring half an advert would mislead: stop here, without a spec, until it's captured again.
         if (!string.IsNullOrWhiteSpace(meta.Incomplete))
