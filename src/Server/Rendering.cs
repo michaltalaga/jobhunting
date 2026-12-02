@@ -141,13 +141,16 @@ public sealed partial class ResumeRenderer(
             // One retry: a render that times out is usually fine the second time.
             for (var attempt = 1; ; attempt++)
             {
+                var waited = await WaitForProfileAsync(profile, ct);
+                if (waited.TotalSeconds >= 1)
+                    logger.LogInformation("Waited {Seconds:0.0}s for an earlier Chrome to release {Profile}", waited.TotalSeconds, Path.GetFileName(profile));
                 File.Delete(tmp);
                 var started = DateTimeOffset.Now;
                 try
                 {
-                    var result = await ProcessRunner.RunAsync(chrome, Args(profile, tmp, url), null, Path.GetTempPath(), TimeSpan.FromMinutes(1), ct);
+                    var output = await PrintAsync(chrome, Args(profile, tmp, url), tmp, TimeSpan.FromMinutes(1), ct);
                     if (!File.Exists(tmp) || new FileInfo(tmp).Length == 0)
-                        throw new InvalidOperationException($"Chrome produced no PDF (exit code {result.ExitCode}). {ProcessRunner.Tail(result.StdErr, 500)}");
+                        throw new InvalidOperationException($"Chrome produced no PDF. {ProcessRunner.Tail(output, 500)}");
                     logger.LogInformation("Rendered job {Id} in {Seconds:0.0}s ({Profile})", jobId, (DateTimeOffset.Now - started).TotalSeconds, Path.GetFileName(profile));
                     break;
                 }
@@ -163,6 +166,102 @@ public sealed partial class ResumeRenderer(
         }
         File.Move(tmp, pdf, overwrite: true);
         return (CountPages(pdf), themeId);
+    }
+
+    /// <summary>
+    /// Runs Chrome until the PDF is written, then ends it. Chrome 154 writes a resume's PDF in 2–4 s but then takes from
+    /// 10 s to over a minute to shut down (and reports the write only on exit); waiting for that made renders slow and
+    /// some time out. Chrome is always gone when this returns: the next render can't use the profile while it holds the lock.
+    /// </summary>
+    private static async Task<string> PrintAsync(string chrome, IEnumerable<string> args, string pdf, TimeSpan timeout, CancellationToken ct)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(chrome)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetTempPath(),
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+
+        var output = new System.Text.StringBuilder();
+        void OnLine(object sender, System.Diagnostics.DataReceivedEventArgs e)
+        {
+            if (e.Data is not null) lock (output) output.AppendLine(e.Data);
+        }
+
+        using var process = new System.Diagnostics.Process { StartInfo = psi };
+        process.OutputDataReceived += OnLine;
+        process.ErrorDataReceived += OnLine;
+        process.Start();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        var exited = process.WaitForExitAsync(cts.Token);
+        try
+        {
+            while (!exited.IsCompleted && !IsWritten(pdf))
+                await Task.WhenAny(exited, Task.Delay(250, CancellationToken.None));
+            if (exited.IsCompleted) await exited; // throws when the timeout or Stop ended the wait
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Chrome did not print within {timeout.TotalSeconds:0} s.");
+        }
+        finally
+        {
+            // Not waited for: some of its processes outlive the kill. The next render waits for the profile instead.
+            if (!process.HasExited)
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        }
+        lock (output) return output.ToString();
+    }
+
+    /// <summary>The PDF exists and Chrome has closed it: an exclusive open fails while anything still has it open.</summary>
+    private static bool IsWritten(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            return file.Length > 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Waits (up to 30 s) until no Chrome holds the profile's lock file. A lingering Chrome from the previous render
+    /// otherwise makes the next one abort with exit code 21 ("Failed to create a ProcessSingleton").
+    /// </summary>
+    private static async Task<TimeSpan> WaitForProfileAsync(string profile, CancellationToken ct)
+    {
+        var lockFile = Path.Combine(profile, "lockfile");
+        var started = DateTimeOffset.Now;
+        while (IsLocked(lockFile) && DateTimeOffset.Now - started < TimeSpan.FromSeconds(30))
+            await Task.Delay(250, ct);
+        return DateTimeOffset.Now - started;
+    }
+
+    private static bool IsLocked(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            return false; // left behind by a Chrome that crashed: nobody holds it
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     private static string[] Args(string profile, string tmp, string url) =>

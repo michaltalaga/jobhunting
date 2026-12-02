@@ -106,17 +106,32 @@ public static class Api
             return Results.Ok(job);
         });
 
-        api.MapPost("/jobs/capture", (CaptureRequest request, JobStore store, AiEngine engine) =>
+        api.MapPost("/jobs/capture", (CaptureRequest request, JobStore store, AiEngine engine, ILoggerFactory loggers) =>
         {
+            var received = DateTimeOffset.Now;
+            var log = loggers.CreateLogger("Capture");
             var frames = request.Frames ?? [];
             var top = frames.FirstOrDefault(f => f.IsTop) ?? frames.FirstOrDefault();
-            var text = Capture.CombineText(frames);
-            if (string.IsNullOrWhiteSpace(text)) return Results.BadRequest("The captured page has no text.");
+            var url = Capture.CleanUrl(request.Url ?? top?.Url);
+            log.LogInformation("Capture of {Url} received: {Frames} frame(s), {Html:N0} KB of HTML, {Text:N0} chars of text{Timing}",
+                url, frames.Count, frames.Sum(f => f.Html?.Length ?? 0) / 1024, frames.Sum(f => f.Text?.Length ?? 0), Capture.Timing(request.Timing, received));
 
+            var text = Capture.CombineText(frames);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                log.LogWarning("Capture of {Url} rejected: the page has no text", url);
+                return Results.BadRequest("The captured page has no text.");
+            }
+
+            var started = DateTimeOffset.Now;
             var html = top?.Html is { } h ? Capture.StripHtml(h) : null;
-            var job = store.Create(JobSource.Extension, Capture.CleanUrl(request.Url ?? top?.Url), request.Title ?? top?.Title, text,
-                html, out var created);
-            return Results.Ok(created ? Created(job, true) : RecaptureOrDuplicate(job, text, html, store, engine));
+            var job = store.Create(JobSource.Extension, url, request.Title ?? top?.Title, text, html, out var created);
+            var response = created ? Created(job, true) : RecaptureOrDuplicate(job, text, html, store, engine);
+            var saved = (DateTimeOffset.Now - started).TotalMilliseconds;
+            if (created) log.LogInformation("Capture saved as new job {Id} in {Ms:N0} ms", job.Id, saved);
+            else if (response.Recaptured) log.LogInformation("Capture replaced the earlier one of job {Id} in {Ms:N0} ms", job.Id, saved);
+            else log.LogInformation("Capture not added: already in the list as job {Id} ({Company} · {Role})", job.Id, job.Company ?? "?", job.Role ?? "?");
+            return Results.Ok(response);
         });
 
         // Pasting text for an advert whose capture came out incomplete replaces that capture, as capturing again does.
@@ -461,6 +476,14 @@ public static class Api
 
 public static partial class Capture
 {
+    /// <summary>"; snapshot in the browser 3.2 s, upload 0.4 s", from the extension's own measurements (same machine, same clock).</summary>
+    public static string Timing(CaptureTiming? timing, DateTimeOffset received)
+    {
+        if (timing is null) return "";
+        var upload = received - DateTimeOffset.FromUnixTimeMilliseconds(timing.ClickedAt + timing.SnapshotMs);
+        return $"; snapshot in the browser {timing.SnapshotMs / 1000.0:0.0} s, upload {Math.Max(0, upload.TotalSeconds):0.0} s";
+    }
+
     /// <summary>The top frame's text, plus any substantial embedded frame (ATS widgets often live in iframes).</summary>
     public static string CombineText(IReadOnlyList<CaptureFrame> frames)
     {

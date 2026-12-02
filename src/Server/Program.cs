@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using JobHunting.Server;
 using Microsoft.Extensions.FileProviders;
 
@@ -46,6 +47,33 @@ var app = builder.Build();
 DataFolder.Initialize(app.Services.GetRequiredService<Paths>());
 app.Services.GetRequiredService<TailoringSettings>().EnsureGlobalFile();
 app.Services.GetRequiredService<JobStore>().Load();
+
+// One console line per API call that changes something, fails or takes over half a second, so a slow
+// click can be traced. The event stream is left out: it stays open for as long as the dashboard is.
+var apiLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Api");
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path;
+    if (!path.StartsWithSegments("/api") || path.StartsWithSegments("/api/events"))
+    {
+        await next();
+        return;
+    }
+    var started = Stopwatch.GetTimestamp();
+    try
+    {
+        await next();
+    }
+    finally
+    {
+        var ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var status = context.Response.StatusCode;
+        if (!HttpMethods.IsGet(context.Request.Method) || status >= 400 || ms >= 500)
+            apiLog.Log(status >= 500 ? LogLevel.Error : status >= 400 ? LogLevel.Warning : LogLevel.Information,
+                "{Method} {Path} → {Status} in {Ms:N0} ms{Size}", context.Request.Method, path, status, ms,
+                context.Request.ContentLength is long bytes and > 0 ? $" ({bytes / 1024:N0} KB sent)" : "");
+    }
+});
 
 // The dashboard is built into src/web/dist (see BuildSpa in the .csproj).
 var spaDir = Path.Combine(repoRoot, "src", "web", "dist");

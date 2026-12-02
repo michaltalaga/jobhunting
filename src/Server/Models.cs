@@ -215,7 +215,10 @@ public sealed record ClaudeRun(string Step, DateTimeOffset At, long DurationMs, 
 
 public sealed record CaptureFrame(string? Url, string? Title, string? Html, string? Text, bool IsTop);
 
-public sealed record CaptureRequest(string? Url, string? Title, List<CaptureFrame>? Frames);
+public sealed record CaptureRequest(string? Url, string? Title, List<CaptureFrame>? Frames, CaptureTiming? Timing = null);
+
+/// <summary>As the extension measured it: when the button was clicked (Unix ms) and how long the page snapshot took.</summary>
+public sealed record CaptureTiming(long ClickedAt, long SnapshotMs);
 
 public sealed record PasteRequest(string? Text, string? Url);
 
