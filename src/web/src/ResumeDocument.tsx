@@ -89,6 +89,30 @@ function years({ startDate, endDate }: Dated) {
 /** Show "linkedin.com/in/jane" rather than the full URL: readable on paper and to ATS parsers. */
 const bareUrl = (url: string) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
 
+// A hyphenated word ("Third-Party", "zero-downtime"), with whatever touches it.
+const HYPHENATED = /(\S*[\p{L}\d]-[\p{L}\d]\S*)/u;
+// Longer ones may still wrap, or they'd run out of their line; a theme may set the labels in a narrow column.
+const MAX_UNBROKEN = 40;
+const MAX_UNBROKEN_LABEL = 20;
+
+/**
+ * Text whose hyphenated words never break across lines. A PDF reader sees "Third-" at a line's end and "Party" on the
+ * next as two words, and a keyword search misses it. The characters stay as written (a "non-breaking hyphen" is a
+ * different character, which would hide the word from that search as well).
+ */
+function Text({ children, max = MAX_UNBROKEN }: { children?: string; max?: number }) {
+  if (!children || !HYPHENATED.test(children)) return children;
+  return children.split(HYPHENATED).map((part, i) =>
+    i % 2 === 1 && part.length <= max ? (
+      <span key={i} className="r-unbroken">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <section className={`r-section r-${id}`}>
@@ -106,24 +130,45 @@ function Entry(props: { title?: string; org?: string; location?: string; dates?:
     <div className={compact ? 'r-entry r-entry-compact' : 'r-entry'}>
       <div className="r-entry-head">
         <div className="r-entry-what">
-          {props.title && <h3 className="r-title">{props.title}</h3>}
-          {props.org && <span className="r-org">{props.org}</span>}
-          {compact && keywords && <span className="r-keywords">{keywords}</span>}
-        </div>
-        <div className="r-entry-meta">
+          {props.title && (
+            <h3 className="r-title">
+              <Text>{props.title}</Text>
+            </h3>
+          )}
+          {props.org && (
+            <span className="r-org">
+              <Text>{props.org}</Text>
+            </span>
+          )}
+          {/* Beside the employer, not the dates: its separator keeps "Acme" and "Warsaw" apart in the PDF's text. */}
           {props.location && <span className="r-location">{props.location}</span>}
-          {props.dates && <span className="r-dates">{props.dates}</span>}
+          {compact && keywords && (
+            <span className="r-keywords">
+              <Text>{keywords}</Text>
+            </span>
+          )}
         </div>
+        <div className="r-entry-meta">{props.dates && <span className="r-dates">{props.dates}</span>}</div>
       </div>
-      {props.summary && <p className="r-entry-summary">{props.summary}</p>}
+      {props.summary && (
+        <p className="r-entry-summary">
+          <Text>{props.summary}</Text>
+        </p>
+      )}
       {props.highlights && props.highlights.length > 0 && (
         <ul className="r-highlights">
           {props.highlights.map((h, i) => (
-            <li key={i}>{h}</li>
+            <li key={i}>
+              <Text>{h}</Text>
+            </li>
           ))}
         </ul>
       )}
-      {!compact && keywords && <p className="r-keywords">{keywords}</p>}
+      {!compact && keywords && (
+        <p className="r-keywords">
+          <Text>{keywords}</Text>
+        </p>
+      )}
     </div>
   );
 }
@@ -144,7 +189,11 @@ export function ResumeDocument({ resume }: { resume: Resume }) {
     <article className="resume">
       <header className="r-header">
         <h1 className="r-name">{basics.name}</h1>
-        {basics.label && <p className="r-label">{basics.label}</p>}
+        {basics.label && (
+          <p className="r-label">
+            <Text>{basics.label}</Text>
+          </p>
+        )}
         <ul className="r-contact">
           {basics.email && (
             <li className="r-email">
@@ -170,7 +219,9 @@ export function ResumeDocument({ resume }: { resume: Resume }) {
 
       {basics.summary && (
         <Section id="summary" title="Summary">
-          <p>{basics.summary}</p>
+          <p>
+            <Text>{basics.summary}</Text>
+          </p>
         </Section>
       )}
 
@@ -179,8 +230,14 @@ export function ResumeDocument({ resume }: { resume: Resume }) {
           <ul className="r-skill-groups">
             {skills.map((s, i) => (
               <li key={i} className="r-skill-group">
-                <span className="r-skill-name">{s.name}</span>
-                {s.keywords && s.keywords.length > 0 && <span className="r-skill-keywords">{s.keywords.join(', ')}</span>}
+                <span className="r-skill-name">
+                  <Text max={MAX_UNBROKEN_LABEL}>{s.name}</Text>
+                </span>
+                {s.keywords && s.keywords.length > 0 && (
+                  <span className="r-skill-keywords">
+                    <Text>{s.keywords.join(', ')}</Text>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -193,8 +250,12 @@ export function ResumeDocument({ resume }: { resume: Resume }) {
           <ul className="r-fit-list">
             {fit.map((f, i) => (
               <li key={i} className="r-fit-item">
-                <span className="r-fit-requirement">{f.requirement}</span>
-                <span className="r-fit-evidence">{f.evidence}</span>
+                <span className="r-fit-requirement">
+                  <Text max={MAX_UNBROKEN_LABEL}>{f.requirement}</Text>
+                </span>
+                <span className="r-fit-evidence">
+                  <Text>{f.evidence}</Text>
+                </span>
               </li>
             ))}
           </ul>
@@ -218,7 +279,11 @@ export function ResumeDocument({ resume }: { resume: Resume }) {
                 <span className="r-org">{w.name ?? w.company}</span>
                 {w.location && <span className="r-location">{w.location}</span>}
                 <span className="r-dates">{years(w)}</span>
-                {w.summary && <span className="r-outcome">{w.summary}</span>}
+                {w.summary && (
+                  <span className="r-outcome">
+                    <Text>{w.summary}</Text>
+                  </span>
+                )}
               </li>
             ))}
           </ul>

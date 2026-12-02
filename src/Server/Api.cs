@@ -11,12 +11,16 @@ public static class Api
     private static readonly Dictionary<string, string> JobFiles = new(StringComparer.OrdinalIgnoreCase)
     {
         ["resume.pdf"] = "application/pdf",
+        [ResumeText.FileName] = "text/plain; charset=utf-8",
         ["resume.json"] = "application/json; charset=utf-8",
         ["notes.md"] = "text/markdown; charset=utf-8",
         ["spec.md"] = "text/markdown; charset=utf-8",
         ["page.txt"] = "text/plain; charset=utf-8",
         ["page.html"] = "text/html; charset=utf-8",
     };
+
+    /// <summary>What tailoring writes; deleted to tailor again from scratch.</summary>
+    private static readonly string[] TailoredFiles = ["resume.json", "notes.md", "resume.pdf", ResumeText.FileName];
 
     public static void MapApi(this WebApplication app)
     {
@@ -49,7 +53,7 @@ public static class Api
             // The captured page is untrusted markup: never let it run script on this origin.
             if (name.Equals("page.html", StringComparison.OrdinalIgnoreCase))
                 http.Response.Headers.ContentSecurityPolicy = "sandbox";
-            return Results.File(path, contentType, download == true ? DownloadName(job.Folder, name) : null);
+            return Results.File(path, contentType, download == true ? DownloadName(job.State, job.Folder, name) : null);
         });
 
         api.MapGet("/themes", (ThemeCatalog themes) => themes.List());
@@ -74,7 +78,7 @@ public static class Api
                 s.Tailoring = overrides.Count > 0 ? overrides : null;
                 s.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "tailoring.changed", overrides.ToJsonString()));
             });
-            return body.Regenerate ? Redo(id, store, engine, "regenerated", ["resume.json", "notes.md", "resume.pdf"]) : Results.Ok(job);
+            return body.Regenerate ? Redo(id, store, engine, "regenerated", TailoredFiles) : Results.Ok(job);
         });
 
         // Only records the choice: an existing PDF stays (shown as out of date) until you render again.
@@ -89,7 +93,7 @@ public static class Api
             return job is null ? Results.NotFound() : Results.Ok(job);
         });
 
-        // Render the PDF: only on request, and only when there's a resume that isn't being rewritten right now.
+        // Render the PDF again (the pipeline makes it whenever it writes a resume), unless the resume is being rewritten right now.
         api.MapPost("/jobs/{id}/render", (string id, JobStore store, RenderQueue renders, ResumeRenderer renderer) =>
         {
             if (store.Get(id) is not { } current) return Results.NotFound();
@@ -146,22 +150,28 @@ public static class Api
         api.MapPost("/jobs/{id}/changes", (string id, ChangeRequestBody body, JobStore store, AiEngine engine) =>
         {
             if (string.IsNullOrWhiteSpace(body.Text)) return Results.BadRequest("Describe the change you want.");
-            var job = store.Update(id, s =>
-            {
-                var now = DateTimeOffset.Now;
-                s.ChangeRequests.Add(new ChangeRequest { At = now, Text = body.Text.Trim() });
-                s.Timeline.Add(new TimelineEvent(now, "change.requested", body.Text.Trim()));
-                if (s.Status is ProcessingStatus.Processed or ProcessingStatus.Failed)
-                {
-                    s.Status = ProcessingStatus.Queued;
-                    s.Error = null;
-                }
-            });
-            if (job is null) return Results.NotFound();
-            // Enqueue even when the job is mid-flight: the worker re-checks for pending changes. A held job keeps
-            // its change for when it's resumed.
-            if (job.Status != ProcessingStatus.OnHold) engine.Enqueue(id, AiTaskKind.Process);
-            return Results.Ok(job);
+            return RequestChange(id, new ChangeRequest { At = DateTimeOffset.Now, Text = body.Text.Trim() }, store, engine);
+        });
+
+        // ---- the AI recruiter test: it reads the advert and the PDF's text, and you decide what to do about its points ----
+
+        api.MapPost("/jobs/{id}/recruiter-test", (string id, JobStore store, AiEngine engine) =>
+        {
+            if (store.Get(id) is not { } current) return Results.NotFound();
+            if (IsBusy(current.State)) return Results.Conflict("The resume is being written. Test it once it's done.");
+            if (!File.Exists(Path.Combine(current.Folder, ResumeText.FileName))) return Results.Conflict("Render the PDF first: the test reads its text.");
+            return StartResearch(id, AiTaskKind.RecruiterTest, store, engine);
+        });
+
+        api.MapPost("/jobs/{id}/recruiter-test/fix", (string id, JobStore store, AiEngine engine) =>
+        {
+            if (store.Get(id) is not { } current) return Results.NotFound();
+            if (current.State.RecruiterTest is not { } test) return Results.Conflict("The resume hasn't been tested yet.");
+            if (test.Outdated) return Results.Conflict("The resume has changed since the test. Test it again first.");
+            if (RecruiterTester.FixRequest(test) is not { } text) return Results.Conflict("The test found nothing to fix.");
+            if (current.State.ChangeRequests.Any(c => c.FromRecruiterTest && c.Status == ChangeRequestStatus.Pending))
+                return Results.Conflict("Those fixes are already in the queue.");
+            return RequestChange(id, new ChangeRequest { At = DateTimeOffset.Now, Text = text, FromRecruiterTest = true }, store, engine);
         });
 
         // ---- research and questions: the salary and the company profile are saved, a conversation is not ----
@@ -336,7 +346,7 @@ public static class Api
 
         // Tailor again from scratch: the pipeline sees no resume.json and redoes that step.
         api.MapPost("/jobs/{id}/regenerate", (string id, JobStore store, AiEngine engine) =>
-            Redo(id, store, engine, "regenerated", ["resume.json", "notes.md", "resume.pdf"]));
+            Redo(id, store, engine, "regenerated", TailoredFiles));
 
         // Extract again (e.g. to pick up recruiter and dates); the tailored resume is kept.
         api.MapPost("/jobs/{id}/reextract", (string id, JobStore store, AiEngine engine) =>
@@ -408,7 +418,27 @@ public static class Api
         return new CreatedResponse(job.Id, false, [], Recaptured: true);
     }
 
-    /// <summary>Queues a salary estimate or company research. Both need the extracted advert; research also needs the company's name.</summary>
+    /// <summary>Adds a change request, and queues the job to apply it.</summary>
+    private static IResult RequestChange(string id, ChangeRequest change, JobStore store, AiEngine engine)
+    {
+        var job = store.Update(id, s =>
+        {
+            s.ChangeRequests.Add(change);
+            s.Timeline.Add(new TimelineEvent(change.At, "change.requested", change.Text));
+            if (s.Status is ProcessingStatus.Processed or ProcessingStatus.Failed)
+            {
+                s.Status = ProcessingStatus.Queued;
+                s.Error = null;
+            }
+        });
+        if (job is null) return Results.NotFound();
+        // Enqueue even when the job is mid-flight: the worker re-checks for pending changes. A held job keeps
+        // its change for when it's resumed.
+        if (job.Status != ProcessingStatus.OnHold) engine.Enqueue(id, AiTaskKind.Process);
+        return Results.Ok(job);
+    }
+
+    /// <summary>Queues a salary estimate, company research or a recruiter test. All need the extracted advert; research also needs the company's name.</summary>
     private static IResult StartResearch(string id, AiTaskKind kind, JobStore store, AiEngine engine)
     {
         if (store.Get(id) is not { } current) return Results.NotFound();
@@ -453,15 +483,21 @@ public static class Api
 
     private static readonly Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider ContentTypes = new();
 
-    /// <summary>"Jane_Doe_CV.pdf" rather than "resume.pdf" when you save it to send.</summary>
-    private static string? DownloadName(string folder, string file)
+    /// <summary>"Acme_Staff_Engineer_Jane_Doe_CV.pdf" rather than "resume.pdf" when you save it to send.</summary>
+    private static string? DownloadName(JobState job, string folder, string file)
     {
         if (!file.Equals("resume.pdf", StringComparison.OrdinalIgnoreCase)) return file;
         try
         {
             var resume = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "resume.json")));
-            var name = Slug.Make(resume?["basics"]?["name"]?.GetValue<string>(), 60, '_', lowercase: false);
-            return name.Length > 0 ? $"{name}_CV.pdf" : file;
+            string[] parts =
+            [
+                Slug.Make(job.Company?.Replace("(agency)", ""), 40, '_', lowercase: false),
+                Slug.Make(job.Role?.Replace("C#", "CSharp").Replace("C++", "Cpp"), 60, '_', lowercase: false),
+                Slug.Make(resume?["basics"]?["name"]?.GetValue<string>(), 60, '_', lowercase: false),
+                "CV",
+            ];
+            return string.Join('_', parts.Where(p => p.Length > 0)) + ".pdf";
         }
         catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or InvalidOperationException)
         {

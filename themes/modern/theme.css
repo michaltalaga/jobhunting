@@ -119,8 +119,9 @@
   color: var(--muted);
 }
 
-.r-entry-meta .r-location + .r-dates::before {
-  content: " · ";
+.r-entry-what .r-location {
+  font-size: 9pt;
+  color: var(--muted);
 }
 
 .r-entry-summary {

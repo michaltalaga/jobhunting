@@ -145,6 +145,10 @@ export function timelineLabel(e: TimelineEvent) {
       return 'Theme changed';
     case 'tailoring':
       return 'Tailoring overrides changed';
+    case 'rendered':
+      return 'PDF made';
+    case 'recruiterTest':
+      return 'Tested with an AI recruiter';
     case 'reviewed':
       return 'Reviewed by the HR consultant';
     case 'matched':

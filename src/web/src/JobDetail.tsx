@@ -4,6 +4,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, ApiError, fileUrl, printUrl, type JobDetail, type JobSummary, type SettingValue, type ThemeList } from './api';
 import { AskPanel } from './Ask';
+import { FiltersPanel } from './Filters';
 import { useJobs } from './jobs';
 import { QueueControls } from './Queue';
 import { CompanyPanel, SalaryCard } from './Research';
@@ -26,7 +27,7 @@ import {
   timelineLabel,
 } from './ui';
 
-type Tab = 'resume' | 'pdf' | 'notes' | 'spec' | 'company' | 'ask' | 'json' | 'capture' | 'runs';
+type Tab = 'resume' | 'pdf' | 'filters' | 'notes' | 'spec' | 'company' | 'ask' | 'json' | 'capture' | 'runs';
 
 export function JobDetailPage() {
   const { id = '' } = useParams();
@@ -140,6 +141,7 @@ function Artifacts({ job, detail }: { job: JobSummary; detail: JobDetail }) {
   const available: { key: Tab; label: string; show: boolean }[] = [
     { key: 'resume', label: 'Resume', show: !!detail.resumeJson },
     { key: 'pdf', label: 'PDF', show: job.hasPdf },
+    { key: 'filters', label: 'ATS & AI', show: !!detail.resumeJson },
     { key: 'notes', label: 'Notes', show: !!detail.notes },
     { key: 'spec', label: 'Job spec', show: !!detail.spec },
     { key: 'company', label: 'Company', show: !!detail.spec },
@@ -176,6 +178,7 @@ function Artifacts({ job, detail }: { job: JobSummary; detail: JobDetail }) {
       {(tab === 'resume' || tab === 'pdf') && <ResumeToolbar job={job} />}
       {tab === 'resume' && <ResumeFrame job={job} />}
       {tab === 'pdf' && <iframe className="pdf" src={fileUrl(job, 'resume.pdf')} title="Resume PDF" />}
+      {tab === 'filters' && <FiltersPanel job={job} detail={detail} />}
       {tab === 'notes' && <Markdown remarkPlugins={[remarkGfm]}>{detail.notes ?? ''}</Markdown>}
       {tab === 'spec' && <Markdown remarkPlugins={[remarkGfm]}>{detail.spec ?? ''}</Markdown>}
       {tab === 'company' && <CompanyPanel job={job} detail={detail} />}
@@ -227,7 +230,7 @@ function ResumeToolbar({ job }: { job: JobSummary }) {
   const pdfStale = job.hasPdf && !!theme && job.pdfTheme !== null && job.pdfTheme !== theme;
   const pending = job.render === 'queued' || job.render === 'rendering';
   // Render only when there's a resume that isn't being rewritten and no render is already pending.
-  const canRender = job.hasResume && !isWorking(job.status) && !pending && (!job.hasPdf || pdfStale || job.render === 'failed');
+  const canRender = job.hasResume && !isWorking(job.status) && !pending && (!job.hasPdf || pdfStale || !job.hasPdfText || job.render === 'failed');
 
   return (
     <div className="resume-toolbar">
@@ -689,7 +692,7 @@ function ChangesCard({ job, detail }: { job: JobSummary; detail: JobDetail }) {
             .map((c, i) => (
               <li key={i}>
                 <span className={`tag ${c.status === 'failed' ? 'error' : c.status === 'pending' ? '' : 'ok'}`}>{c.status}</span>{' '}
-                {c.text} <span className="muted">{formatDateTime(c.at)}</span>
+                <span className="pre-line">{c.text}</span> <span className="muted">{formatDateTime(c.at)}</span>
                 {c.error && <div className="small error-text">{c.error}</div>}
               </li>
             ))}

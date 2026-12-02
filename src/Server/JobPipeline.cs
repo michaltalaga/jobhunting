@@ -13,13 +13,14 @@ namespace JobHunting.Server;
 public sealed class JobPipeline(
     JobStore store,
     TailoringSettings tailoring,
+    PdfMaker pdf,
     Paths paths,
     IOptions<JobHuntingOptions> options,
     ILogger<JobPipeline> logger)
 {
     private const int MaxCapturedChars = 300_000;
 
-    private enum Step { None, Extract, Match, Tailor, Review }
+    private enum Step { None, Extract, Match, Tailor, Render, Review }
 
     private sealed record ExtractMeta(
         bool Found,
@@ -62,6 +63,7 @@ public sealed class JobPipeline(
                     case Step.Extract: await ExtractAsync(id, state, folder, task, ct); break;
                     case Step.Match: await MatchAsync(id, state, folder, task, ct); break;
                     case Step.Tailor: await TailorAsync(id, state, folder, task, ct); break;
+                    case Step.Render: await RenderAsync(id, ct); break;
                     case Step.Review: await ReviewAsync(id, state, folder, task, ct); break;
                 }
             }
@@ -95,8 +97,9 @@ public sealed class JobPipeline(
         // A first tailoring needs your go-ahead (the Tailor button, Regenerate, or tailorAutomatically).
         if (!File.Exists(Path.Combine(folder, "resume.json"))) return s.TailorApproved ? Step.Tailor : Step.None;
         if (s.ChangeRequests.Any(c => c.Status == ChangeRequestStatus.Pending)) return Step.Tailor;
+        if (s.RenderPending) return Step.Render; // before the review, which reads the PDF's text and page count
         if (s.ReviewPending) return Step.Review;
-        return Step.None; // PDFs are rendered only on request, in their own queue (RenderWorker)
+        return Step.None;
     }
 
     private async Task ExtractAsync(string id, JobState s, string folder, AiTaskContext task, CancellationToken ct)
@@ -193,7 +196,10 @@ public sealed class JobPipeline(
         {
             input.AppendLine("<change_requests>");
             foreach (var c in pending)
-                input.AppendLine(c.FromReview ? "<change_request source=\"review\">" : "<change_request>").AppendLine(c.Text).AppendLine("</change_request>");
+                input.AppendLine(c.FromReview ? "<change_request source=\"review\">"
+                        : c.FromRecruiterTest ? "<change_request source=\"recruiter-test\">"
+                        : "<change_request>")
+                    .AppendLine(c.Text).AppendLine("</change_request>");
             input.AppendLine("</change_requests>").AppendLine();
         }
         input.AppendLine(current is not null && pending.Count > 0
@@ -206,13 +212,14 @@ public sealed class JobPipeline(
         var resumeJson = TaggedOutput.Get(result.Text, "resume_json")
             ?? throw new InvalidOperationException("Claude's answer had no <resume_json> block.");
         var notes = TaggedOutput.Get(result.Text, "notes") ?? "";
-        // A number may come from anything the candidate wrote, but not from the reviewer's suggestions.
+        // A number may come from anything the candidate wrote, but not from the reviewer's or the test's suggestions.
         var sources = DataFolder.BackgroundFiles(paths).Select(File.ReadAllText)
             .Append(settings["instructions"]?.GetValue<string>() ?? "")
-            .Concat(s.ChangeRequests.Where(c => !c.FromReview).Select(c => c.Text));
+            .Concat(s.ChangeRequests.Where(c => !c.FromReview && !c.FromRecruiterTest).Select(c => c.Text));
         var (resume, warnings) = ResumeChecks.Apply(resumeJson, master, sources);
 
-        File.Delete(Path.Combine(folder, "resume.pdf")); // no longer matches the resume; render again on request
+        File.Delete(Path.Combine(folder, "resume.pdf")); // no longer matches the resume; made again in the Render step
+        File.Delete(Path.Combine(folder, ResumeText.FileName));
         await Files.WriteAtomicAsync(resumePath, resume + "\n", ct);
         await Files.WriteAtomicAsync(notesPath, notes.Trim() + "\n", ct);
 
@@ -222,12 +229,36 @@ public sealed class JobPipeline(
         store.Update(id, x =>
         {
             x.Warnings = warnings;
+            x.RenderPending = pdf.IsAvailable;
+            if (x.Render == RenderState.Failed) x.Render = RenderState.None; // that was the previous resume's PDF
+            x.RenderError = null;
             x.ReviewPending = review;
+            if (x.RecruiterTest is { } test) x.RecruiterTest = test with { Outdated = true };
             x.PdfPages = null;
             x.PdfTheme = null;
             foreach (var c in x.ChangeRequests.Where(c => c.Status == ChangeRequestStatus.Pending && included.Contains(c.At)))
                 c.Status = ChangeRequestStatus.Done;
         });
+    }
+
+    /// <summary>Makes the PDF of the resume just written. A failure is shown on the job, and doesn't stop it.</summary>
+    private async Task RenderAsync(string id, CancellationToken ct)
+    {
+        store.Update(id, x => { x.Status = ProcessingStatus.Rendering; x.Error = null; x.RenderError = null; });
+        try
+        {
+            await pdf.MakeAsync(id, ct);
+            store.Update(id, x =>
+            {
+                x.RenderPending = false;
+                if (x.Render == RenderState.Failed) x.Render = RenderState.None;
+            });
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogError(ex, "Job {Id}: the PDF couldn't be made", id);
+            store.Update(id, x => { x.RenderPending = false; x.Render = RenderState.Failed; x.RenderError = ex.Message; });
+        }
     }
 
     /// <summary>
@@ -240,17 +271,28 @@ public sealed class JobPipeline(
 
         var master = Files.ReadIfExists(paths.MasterResume)
             ?? throw new InvalidOperationException($"No master resume at {paths.MasterResume}.");
+        var spec = await File.ReadAllTextAsync(Path.Combine(folder, "spec.md"), ct);
         var input = new StringBuilder();
         await PromptInput.AppendCandidateAsync(input, paths, master, ct);
         input
             .AppendLine("<settings>").Append(TailoringSettings.ToPrompt(tailoring.Effective(s.Tailoring))).AppendLine("</settings>").AppendLine()
-            .AppendLine("<job_advert>").AppendLine(await File.ReadAllTextAsync(Path.Combine(folder, "spec.md"), ct)).AppendLine("</job_advert>").AppendLine()
+            .AppendLine("<job_advert>").AppendLine(spec).AppendLine("</job_advert>").AppendLine()
             .AppendLine($"<rendered_pages>{s.PdfPages?.ToString() ?? "unknown"}</rendered_pages>").AppendLine()
             .AppendLine("<resume>").AppendLine(PromptInput.SingleLine(await File.ReadAllTextAsync(Path.Combine(folder, "resume.json"), ct))).AppendLine("</resume>").AppendLine();
-        if (s.Warnings.Count > 0)
+        if (Files.ReadIfExists(Path.Combine(folder, ResumeText.FileName)) is { } pdfText)
+            input.AppendLine("<pdf_text>").AppendLine(pdfText.Trim()).AppendLine("</pdf_text>").AppendLine();
+        if (s.Match?.Keywords is { } keywords && ResumeText.Read(folder) is { } resumeText
+            && Keywords.Check(keywords, spec, resumeText).Where(k => k.InResume == 0).ToList() is { Count: > 0 } missing)
+        {
+            input.AppendLine("<missing_keywords>");
+            foreach (var k in missing) input.AppendLine($"- {k.Term} ({(k.Must ? "must-have" : "nice-to-have")}, {k.InAdvert}× in the advert)");
+            input.AppendLine("</missing_keywords>").AppendLine();
+        }
+        // How the PDF's text reads back is the theme's doing; rewriting the resume wouldn't change it.
+        if (s.Warnings.Where(w => !w.StartsWith(PdfText.Warning, StringComparison.Ordinal)).ToList() is { Count: > 0 } checks)
         {
             input.AppendLine("<server_checks>");
-            foreach (var warning in s.Warnings) input.AppendLine($"- {warning}");
+            foreach (var warning in checks) input.AppendLine($"- {warning}");
             input.AppendLine("</server_checks>").AppendLine();
         }
         input.AppendLine("Review this resume for this job.");
@@ -281,10 +323,11 @@ public sealed class JobPipeline(
 
         var master = Files.ReadIfExists(paths.MasterResume)
             ?? throw new InvalidOperationException($"No master resume at {paths.MasterResume}. See the setup notes on the dashboard.");
+        var spec = await File.ReadAllTextAsync(Path.Combine(folder, "spec.md"), ct);
         var input = new StringBuilder();
         await PromptInput.AppendCandidateAsync(input, paths, master, ct);
         input.AppendLine($"<job_advert company=\"{s.Company}\" role=\"{s.Role}\" location=\"{s.Location}\">")
-             .AppendLine(await File.ReadAllTextAsync(Path.Combine(folder, "spec.md"), ct))
+             .AppendLine(spec)
              .AppendLine("</job_advert>").AppendLine()
              .AppendLine("Score the candidate's fit for this job.");
 
@@ -302,14 +345,16 @@ public sealed class JobPipeline(
         store.Update(id, x =>
         {
             x.Match = new JobMatch(Math.Clamp(score, 0, 100), detail.Summary, detail.Requirements ?? [],
-                detail.Seniority, detail.Domain, detail.Location, detail.BiggestGap, DateTimeOffset.Now);
+                detail.Seniority, detail.Domain, detail.Location, detail.BiggestGap, DateTimeOffset.Now,
+                Keywords.Clean(detail.Keywords, spec));
             x.Timeline.Add(new TimelineEvent(DateTimeOffset.Now, "matched", $"{x.Match.Score}/100"));
             if (auto) x.TailorApproved = true;
         });
     }
 
     private sealed record MatchDetail(
-        string? Summary, List<MatchRequirement>? Requirements, string? Seniority, string? Domain, string? Location, string? BiggestGap);
+        string? Summary, List<MatchRequirement>? Requirements, string? Seniority, string? Domain, string? Location, string? BiggestGap,
+        List<JobKeyword?>? Keywords);
 }
 
 /// <summary>Parts of the engine's input that several steps share.</summary>

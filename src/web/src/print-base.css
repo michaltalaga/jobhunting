@@ -29,6 +29,23 @@ body {
   content: "\00a0";
 }
 
+/* Joined letters ("fi" drawn as one character) reach a PDF reader as that one character, and a search for "certified"
+   misses the word. */
+.resume {
+  font-variant-ligatures: none;
+}
+
+/* Sits beside the employer, and the separator keeps the two apart in the PDF's text: without it parsers read
+   "Acme Warsaw" as the employer's name. */
+.r-entry-what .r-location::before {
+  content: " · ";
+}
+
+/* A hyphenated word broken at its hyphen reaches a PDF reader as two words. */
+.r-unbroken {
+  white-space: nowrap;
+}
+
 /* A fit row's requirement and proof may sit in two columns too. Ending the requirement with the space
    keeps it out of sight there, where a leading one would indent the proof. */
 .r-fit-requirement::after {

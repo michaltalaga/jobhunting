@@ -41,8 +41,8 @@ article.resume
         span.r-fit-requirement  span.r-fit-evidence
     div.r-entry                      work, projects, education, volunteer
       div.r-entry-head
-        div.r-entry-what   h3.r-title  span.r-org  [span.r-keywords]
-        div.r-entry-meta   span.r-location  span.r-dates
+        div.r-entry-what   h3.r-title  span.r-org  span.r-location  [span.r-keywords]
+        div.r-entry-meta   span.r-dates
       p.r-entry-summary
       ul.r-highlights > li
       p.r-keywords                   projects
@@ -55,4 +55,6 @@ article.resume
     p.r-inline-list                  languages, interests
 ```
 
-Any element may be missing when the resume has no data for it.
+Any element may be missing when the resume has no data for it. Hyphenated words are wrapped in `span.r-unbroken`, which keeps them on one line.
+
+Keep something between neighbours that would otherwise touch: a comma, a dot or a space. `print-base.css` puts " · " between the employer and the place. After every render the server reads the PDF back and warns when text is missing, out of order or run together, so a broken theme shows up on the job's page.

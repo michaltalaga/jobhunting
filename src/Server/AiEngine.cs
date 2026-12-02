@@ -6,7 +6,7 @@ using Microsoft.Extensions.Options;
 namespace JobHunting.Server;
 
 /// <summary>What a piece of AI work does. Process moves a job on through extract, match, tailor and review.</summary>
-public enum AiTaskKind { Process, Salary, Company, Chat }
+public enum AiTaskKind { Process, Salary, Company, RecruiterTest, Chat }
 
 public enum AiTaskState { Waiting, Running }
 
@@ -18,7 +18,7 @@ public sealed record QueueItem(
     AiTaskState State,
     /// <summary>Run now, or a question: it runs whatever the pause and the parallel limit.</summary>
     bool Forced,
-    /// <summary>The model call under way (extract, match, tailor, revise, review, salary, company, chat).</summary>
+    /// <summary>The model call under way (extract, match, tailor, revise, review, salary, company, recruiterTest, chat).</summary>
     string? Step,
     string? Model,
     string? Effort,
@@ -76,7 +76,7 @@ internal sealed class QueuedTask(string id, string jobId, AiTaskKind kind)
 }
 
 /// <summary>
-/// Runs all AI work: processing jobs, salary estimates, company research and questions. They share one queue, so the
+/// Runs all AI work: processing jobs, salary estimates, company research, recruiter tests and questions. They share one queue, so the
 /// dashboard's queue is exactly this class's state, and every model call goes through <see cref="CallAsync"/>, which
 /// sends it to the step's provider and logs its cost on the job.
 /// Up to MaxParallel queued tasks run at once, in queue order, unless the queue is paused. Run now and questions start
@@ -87,6 +87,7 @@ public sealed class AiEngine(
     JobEvents events,
     JobPipeline pipeline,
     JobResearch research,
+    RecruiterTester recruiterTester,
     IEnumerable<IModelBackend> backends,
     Paths paths,
     IOptions<JobHuntingOptions> options,
@@ -138,6 +139,7 @@ public sealed class AiEngine(
         {
             if (job.SalaryResearch?.State is ResearchState.Queued or ResearchState.Running) Enqueue(job.Id, AiTaskKind.Salary);
             if (job.CompanyResearch?.State is ResearchState.Queued or ResearchState.Running) Enqueue(job.Id, AiTaskKind.Company);
+            if (job.RecruiterTestStatus?.State is ResearchState.Queued or ResearchState.Running) Enqueue(job.Id, AiTaskKind.RecruiterTest);
         }
 
         logger.LogInformation("AI engine started: up to {Max} at a time, providers: {Providers}",
@@ -158,8 +160,8 @@ public sealed class AiEngine(
     }
 
     /// <summary>
-    /// Adds a task at the back of the queue. False when one of that kind is already waiting for the job, or, for a salary
-    /// estimate or company research, running. A job being processed may wait again: a change request that arrives
+    /// Adds a task at the back of the queue. False when one of that kind is already waiting for the job, or, for anything
+    /// but processing, running. A job being processed may wait again: a change request that arrives
     /// mid-run is picked up once the run ends.
     /// </summary>
     public bool Enqueue(string jobId, AiTaskKind kind)
@@ -337,10 +339,12 @@ public sealed class AiEngine(
                     break;
                 case AiTaskKind.Salary:
                 case AiTaskKind.Company:
+                case AiTaskKind.RecruiterTest:
                     store.Update(task.JobId, s => SetResearch(s, task.Kind, new ResearchStatus(ResearchState.Running)));
                     // On success the step clears the status itself, in the update that saves its result.
                     if (task.Kind == AiTaskKind.Salary) await research.EstimateSalaryAsync(context);
-                    else await research.ResearchCompanyAsync(context);
+                    else if (task.Kind == AiTaskKind.Company) await research.ResearchCompanyAsync(context);
+                    else await recruiterTester.RunAsync(context);
                     break;
             }
             logger.LogInformation("Job {Id}: {Kind} finished in {Seconds:0}s", task.JobId, task.Kind, (DateTimeOffset.Now - started).TotalSeconds);
@@ -430,13 +434,20 @@ public sealed class AiEngine(
         _maxParallel,
         [.. _running.OrderBy(t => t.StartedAt).Select(t => t.ToItem(AiTaskState.Running)), .. _waiting.Select(t => t.ToItem(AiTaskState.Waiting))]);
 
-    private static bool IsResearch(AiTaskKind kind) => kind is AiTaskKind.Salary or AiTaskKind.Company;
+    /// <summary>Work with its own status on the job, rather than moving the job itself on.</summary>
+    private static bool IsResearch(AiTaskKind kind) => kind is AiTaskKind.Salary or AiTaskKind.Company or AiTaskKind.RecruiterTest;
 
-    private static ResearchStatus? ResearchOf(JobState s, AiTaskKind kind) => kind == AiTaskKind.Salary ? s.SalaryResearch : s.CompanyResearch;
+    private static ResearchStatus? ResearchOf(JobState s, AiTaskKind kind) => kind switch
+    {
+        AiTaskKind.Salary => s.SalaryResearch,
+        AiTaskKind.Company => s.CompanyResearch,
+        _ => s.RecruiterTestStatus,
+    };
 
     private static void SetResearch(JobState s, AiTaskKind kind, ResearchStatus? status)
     {
         if (kind == AiTaskKind.Salary) s.SalaryResearch = status;
-        else s.CompanyResearch = status;
+        else if (kind == AiTaskKind.Company) s.CompanyResearch = status;
+        else s.RecruiterTestStatus = status;
     }
 }

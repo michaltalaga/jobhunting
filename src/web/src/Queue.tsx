@@ -14,6 +14,7 @@ const stepLabels: Record<string, string> = {
   review: 'Reviewing the resume',
   salary: 'Estimating the salary',
   company: 'Researching the company',
+  recruiterTest: 'Testing with an AI recruiter',
   chat: 'Answering a question',
 };
 
@@ -25,6 +26,8 @@ function taskLabel(item: QueueItem, job: JobSummary | undefined) {
       return 'Salary estimate';
     case 'company':
       return 'Company research';
+    case 'recruiterTest':
+      return 'AI recruiter test';
     case 'chat':
       return 'Question';
     default:
@@ -39,6 +42,7 @@ const stopTitles: Record<AiTaskKind, string> = {
   process: 'Stop the model call and put the job on hold; it keeps everything done so far',
   salary: 'Stop estimating; nothing is saved',
   company: 'Stop the research; nothing is saved',
+  recruiterTest: 'Stop the test; nothing is saved',
   chat: 'Stop answering',
 };
 
@@ -46,6 +50,7 @@ const removeTitles: Record<AiTaskKind, string> = {
   process: 'Take it out of the queue and put the job on hold; Resume puts it back',
   salary: 'Take it out of the queue',
   company: 'Take it out of the queue',
+  recruiterTest: 'Take it out of the queue',
   chat: 'Take it out of the queue',
 };
 

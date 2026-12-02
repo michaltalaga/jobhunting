@@ -7,6 +7,11 @@
     <RootNamespace>JobHunting.Server</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Reads the text back out of rendered PDFs (PdfText.cs). Pure .NET, Apache 2.0. -->
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+  </ItemGroup>
+
   <!-- Builds the React SPA into src/web/dist, so `dotnet run` is the only command a fresh clone needs.
        Incremental: skipped while dist/index.html is newer than every SPA source file.
        The output stays outside this project on purpose: the SDK's static web assets would otherwise

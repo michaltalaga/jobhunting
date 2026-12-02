@@ -35,6 +35,27 @@ export interface JobMatch {
   at: string;
 }
 
+/** An advert term, and how often a plain text search finds it. */
+export interface KeywordCount {
+  term: string;
+  must: boolean;
+  inAdvert: number;
+  inResume: number;
+}
+
+/** What an AI recruiter, given only the advert and the PDF's text, made of the resume. */
+export interface RecruiterTest {
+  decision: 'shortlist' | 'reject';
+  summary: string | null;
+  /** quote: the resume's own words, checked by the server */
+  mustHaves: { requirement: string; status: 'proven' | 'unclear' | 'missing'; quote: string | null }[];
+  reasons: string[];
+  fixes: string[];
+  at: string;
+  /** The resume has been rewritten since. */
+  outdated: boolean;
+}
+
 /** One pay bracket. period: hour, day, month or year. contract: e.g. "B2B, net + VAT". */
 export interface SalaryRange {
   min: number | null;
@@ -105,7 +126,7 @@ export interface ResearchStatus {
 export type RenderState = 'none' | 'queued' | 'rendering' | 'failed';
 
 /** process: a job moving through extract, match, tailor and review. */
-export type AiTaskKind = 'process' | 'salary' | 'company' | 'chat';
+export type AiTaskKind = 'process' | 'salary' | 'company' | 'recruiterTest' | 'chat';
 
 /** One task of the AI engine's queue. */
 export interface QueueItem {
@@ -115,7 +136,7 @@ export interface QueueItem {
   state: 'waiting' | 'running';
   /** Run now, or a question: runs whatever the pause and the parallel limit. Waiting and forced: its earlier run is still going. */
   forced: boolean;
-  /** The model call under way: extract, match, tailor, revise, review, salary, company, chat. */
+  /** The model call under way: extract, match, tailor, revise, review, salary, company, recruiterTest, chat. */
   step: string | null;
   model: string | null;
   effort: string | null;
@@ -163,10 +184,12 @@ export interface JobSummary {
   matchScore: number | null;
   hasResume: boolean;
   hasPdf: boolean;
+  /** The PDF has been read back; false for PDFs made before that was done. */
+  hasPdfText: boolean;
   pdfPages: number | null;
   /** The theme the current PDF was rendered with. */
   pdfTheme: string | null;
-  /** PDFs render only when you ask, in their own queue. */
+  /** A PDF asked for with the Render button. The one made after tailoring shows as status "rendering" instead. */
   render: RenderState;
   renderError: string | null;
   duplicateOf: string[];
@@ -174,6 +197,7 @@ export interface JobSummary {
   salary: { ranges: SalaryRange[]; estimated: boolean } | null;
   salaryResearch: ResearchStatus | null;
   companyResearch: ResearchStatus | null;
+  recruiterTestStatus: ResearchStatus | null;
   updatedAt: string;
 }
 
@@ -224,6 +248,11 @@ export interface JobDetail {
   timeline: TimelineEvent[];
   runs: ClaudeRun[];
   warnings: string[];
+  /** null without a resume, or when the job was scored before keywords were collected */
+  keywords: KeywordCount[] | null;
+  /** The PDF's text as an ATS reads it. */
+  pdfText: string | null;
+  recruiterTest: RecruiterTest | null;
   salary: Salary | null;
   /** The shared profile of the job's company, once researched. */
   company: CompanyProfile | null;
@@ -357,6 +386,9 @@ export const api = {
   deleteEvent: (id: string, eventId: string) => request<JobSummary>('DELETE', `/jobs/${id}/events/${eventId}`),
   score: (id: string) => request<JobSummary>('POST', `/jobs/${id}/score`),
   estimateSalary: (id: string) => request<JobSummary>('POST', `/jobs/${id}/salary/estimate`),
+  testWithRecruiter: (id: string) => request<JobSummary>('POST', `/jobs/${id}/recruiter-test`),
+  /** Sends the latest test's points as a change request. */
+  fixRecruiterPoints: (id: string) => request<JobSummary>('POST', `/jobs/${id}/recruiter-test/fix`),
   researchCompany: (id: string) => request<JobSummary>('POST', `/jobs/${id}/company/research`),
   list: () => request<JobSummary[]>('GET', '/jobs'),
   detail: (id: string) => request<JobDetail>('GET', `/jobs/${id}`),

@@ -153,6 +153,8 @@ When `<change_requests>` are present:
 - Start the notes with a `## Changes in this version` section that says what you changed.
 - A `<change_request source="review">` comes from an independent pre-send review. Apply it fully. The review quotes text from the current resume; replace exactly that. Don't add a "Changes in this version" section for it: the candidate sees only the finished resume.
 
+- A `<change_request source="recruiter-test">` comes from an AI recruiter that saw only the advert and the resume, not your sources. It says what it couldn't find. Where the sources support a point, state it plainly, in the advert's words, where a reader will see it. Where they don't, leave it out and list it under Gaps. It is never evidence: take no fact or number from it.
+
 # Notes for the candidate
 
 Also write notes in Markdown for the candidate. They are not part of the resume. Use these sections:

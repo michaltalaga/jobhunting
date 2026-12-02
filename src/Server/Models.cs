@@ -52,13 +52,22 @@ public sealed class JobState
     /// <summary>The theme the current resume.pdf was rendered with; a different theme now means it's out of date.</summary>
     public string? PdfTheme { get; set; }
 
-    /// <summary>PDF rendering, which runs only when you ask for it, in its own queue.</summary>
+    /// <summary>A PDF asked for with the Render button. The pipeline's own PDFs show as status Rendering instead.</summary>
     public RenderState Render { get; set; }
 
     public string? RenderError { get; set; }
 
+    /// <summary>The resume was just written, and its PDF is still to be made.</summary>
+    public bool RenderPending { get; set; }
+
     /// <summary>Set after a first tailoring: the pre-send review (and its one revision) is still to run.</summary>
     public bool ReviewPending { get; set; }
+
+    /// <summary>The latest AI recruiter test of the resume (the Test button).</summary>
+    public RecruiterTest? RecruiterTest { get; set; }
+
+    /// <summary>An AI recruiter test waiting or running; null when idle.</summary>
+    public ResearchStatus? RecruiterTestStatus { get; set; }
 
     /// <summary>How well the candidate's profile fits the advert; computed right after extraction.</summary>
     public JobMatch? Match { get; set; }
@@ -123,7 +132,25 @@ public sealed record JobMatch(
     string? Domain,
     string? Location,
     string? BiggestGap,
-    DateTimeOffset At);
+    DateTimeOffset At,
+    /// <summary>The advert's terms an ATS may search for; null when scored before keywords were collected.</summary>
+    IReadOnlyList<JobKeyword>? Keywords = null);
+
+/// <summary>A must-have as the AI recruiter saw it. Status: proven, unclear, missing. Quote: the resume's own words.</summary>
+public sealed record ScreenedRequirement(string Requirement, string Status, string? Quote);
+
+/// <summary>
+/// What an AI screening step, given only the advert and the PDF's text, made of the resume. Decision: shortlist or reject.
+/// Outdated: the resume has been rewritten since.
+/// </summary>
+public sealed record RecruiterTest(
+    string Decision,
+    string? Summary,
+    IReadOnlyList<ScreenedRequirement> MustHaves,
+    IReadOnlyList<string> Reasons,
+    IReadOnlyList<string> Fixes,
+    DateTimeOffset At,
+    bool Outdated = false);
 
 /// <summary>One pay bracket. Period: hour, day, month or year. Contract: the contract type and net/gross, e.g. "B2B, net + VAT".</summary>
 public sealed record SalaryRange(decimal? Min, decimal? Max, string? Currency, string? Period, string? Contract);
@@ -206,6 +233,8 @@ public sealed class ChangeRequest
     public ChangeRequestStatus Status { get; set; }
     /// <summary>Written by the pre-send review rather than the candidate; not shown in the UI.</summary>
     public bool FromReview { get; set; }
+    /// <summary>The AI recruiter test's points, sent on with its Fix these button: shown in the UI, but not the candidate's words.</summary>
+    public bool FromRecruiterTest { get; set; }
     public string? Error { get; set; }
 }
 
@@ -281,6 +310,8 @@ public sealed record JobSummary(
     int? MatchScore,
     bool HasResume,
     bool HasPdf,
+    /// <summary>The PDF has been read back (resume.txt); false for PDFs made before that was done.</summary>
+    bool HasPdfText,
     int? PdfPages,
     string? PdfTheme,
     RenderState Render,
@@ -290,6 +321,7 @@ public sealed record JobSummary(
     SalarySummary? Salary,
     ResearchStatus? SalaryResearch,
     ResearchStatus? CompanyResearch,
+    ResearchStatus? RecruiterTestStatus,
     DateTimeOffset UpdatedAt);
 
 public sealed record SalarySummary(IReadOnlyList<SalaryRange> Ranges, bool Estimated);
@@ -307,6 +339,11 @@ public sealed record JobDetail(
     IReadOnlyList<TimelineEvent> Timeline,
     IReadOnlyList<ClaudeRun> Runs,
     IReadOnlyList<string> Warnings,
+    /// <summary>The advert's keywords counted in the resume; null without a resume, or when scored before keywords were collected.</summary>
+    IReadOnlyList<KeywordCount>? Keywords,
+    /// <summary>The PDF's text as an ATS reads it.</summary>
+    string? PdfText,
+    RecruiterTest? RecruiterTest,
     Salary? Salary,
     /// <summary>The shared profile of the job's company, if it has been researched.</summary>
     CompanyProfile? Company);

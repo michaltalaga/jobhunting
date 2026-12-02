@@ -156,19 +156,25 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
         {
             if (!_jobs.TryGetValue(id, out var e)) return null;
             var s = e.State;
+            var spec = Files.ReadIfExists(Path.Combine(e.Folder, "spec.md"));
             return new JobDetail(
                 Summarize(e),
                 s.Recruiter,
                 s.Match,
                 [.. s.ApplicationEvents.OrderBy(e => e.At)],
                 (System.Text.Json.Nodes.JsonObject?)s.Tailoring?.DeepClone() ?? [],
-                Files.ReadIfExists(Path.Combine(e.Folder, "spec.md")),
+                spec,
                 Files.ReadIfExists(Path.Combine(e.Folder, "notes.md")),
                 Files.ReadIfExists(Path.Combine(e.Folder, "resume.json")),
                 [.. s.ChangeRequests],
                 [.. s.Timeline],
                 [.. s.Runs],
                 [.. s.Warnings],
+                s.Match?.Keywords is { } keywords && spec is not null && ResumeText.Read(e.Folder) is { } resume
+                    ? Keywords.Check(keywords, spec, resume)
+                    : null,
+                Files.ReadIfExists(Path.Combine(e.Folder, ResumeText.FileName)),
+                s.RecruiterTest,
                 s.Salary,
                 null); // the company profile isn't the job's: the API adds it from CompanyStore
         }
@@ -309,6 +315,7 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
             s.Match?.Score,
             File.Exists(Path.Combine(e.Folder, "resume.json")),
             File.Exists(Path.Combine(e.Folder, "resume.pdf")),
+            File.Exists(Path.Combine(e.Folder, ResumeText.FileName)),
             s.PdfPages,
             s.PdfTheme,
             s.Render,
@@ -319,6 +326,7 @@ public sealed class JobStore(Paths paths, JobEvents events, ILogger<JobStore> lo
                 : null,
             s.SalaryResearch,
             s.CompanyResearch,
+            s.RecruiterTestStatus,
             s.UpdatedAt);
     }
 

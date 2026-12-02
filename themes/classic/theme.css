@@ -97,8 +97,8 @@
   color: #333;
 }
 
-.r-entry-meta .r-location + .r-dates::before {
-  content: " · ";
+.r-entry-what .r-location {
+  color: #333;
 }
 
 .r-entry-summary {

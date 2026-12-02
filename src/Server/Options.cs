@@ -35,6 +35,9 @@ public sealed class ClaudeOptions
     public ClaudeStepOptions Review { get; set; } = new() { Effort = "high" };
     public ClaudeStepOptions Match { get; set; } = new() { Effort = "high" };
 
+    /// <summary>The AI recruiter test. No tools: it may know only the advert and the resume.</summary>
+    public ClaudeStepOptions RecruiterTest { get; set; } = new() { Effort = "high" };
+
     // Research and chat search the web: pay data, company news and reviews change faster than any model's knowledge.
     public const string WebTools = "WebSearch,WebFetch";
     public ClaudeStepOptions Salary { get; set; } = new() { Effort = "high", Tools = WebTools };
