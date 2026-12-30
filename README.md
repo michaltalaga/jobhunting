@@ -26,7 +26,7 @@ Everything runs on your machine. Your data stays in `data/`, which this repo ign
    ```bash
    dotnet run --project src/Server
    ```
-   The first run also installs and builds the web UI. Open <http://localhost:5317>. If anything is missing, the dashboard says what.
+   In PowerShell, `.\run.ps1` does the same from any folder. The first run also installs and builds the web UI. Open <http://localhost:5317>. If anything is missing, the dashboard says what.
 5. Install the capture button: open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `src/extension`. Pin it to the toolbar. After pulling a new version, click the extension's reload icon there; Chrome doesn't update unpacked extensions by itself.
 
 ## Use
