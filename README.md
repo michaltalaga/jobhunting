@@ -14,7 +14,7 @@ Everything runs on your machine. Your data stays in `data/`, which this repo ign
 ## Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download) and [Node.js](https://nodejs.org) 20+
-- [Claude Code](https://claude.com/claude-code) CLI, logged in (run `claude` once). The default model is Opus 5.5, which needs CLI 2.1.280 or newer.
+- [Claude Code](https://claude.com/claude-code) CLI, logged in (run `claude` once). The default model is Opus 5.6, which needs CLI 2.1.354 or newer.
 - Chrome (or Edge): for the capture button, and to print PDFs
 
 ## Setup
@@ -129,11 +129,11 @@ Defaults live in `src/Server/appsettings.json`, under `JobHunting`. To override 
 | `BackgroundDir` | `data/background` | |
 | `ApplicationsDir` | `data/applications` | |
 | `CompaniesDir` | `data/companies` | |
-| `Claude:Extract`, `Claude:Tailor` | `claude-opus-5-5`, effort `xhigh` | model and effort for each step |
-| `Claude:Review`, `Claude:Match` | `claude-opus-5-5`, effort `high` | |
-| `Claude:Salary`, `Claude:Company` | `claude-opus-5-5`, effort `high`, tools `WebSearch,WebFetch` | salary estimates and company research |
-| `Claude:RecruiterTest` | `claude-opus-5-5`, effort `high` | the AI recruiter test |
-| `Claude:Chat` | `claude-opus-5-5`, effort `medium`, tools `WebSearch,WebFetch` | the Ask tab; lower effort keeps answers quick |
+| `Claude:Extract`, `Claude:Tailor` | `claude-opus-5-6`, effort `xhigh` | model and effort for each step |
+| `Claude:Review`, `Claude:Match` | `claude-opus-5-6`, effort `xhigh` | |
+| `Claude:Salary`, `Claude:Company` | `claude-opus-5-6`, effort `xhigh`, tools `WebSearch,WebFetch` | salary estimates and company research |
+| `Claude:RecruiterTest` | `claude-opus-5-6`, effort `xhigh` | the AI recruiter test |
+| `Claude:Chat` | `claude-opus-5-6`, effort `xhigh`, tools `WebSearch,WebFetch` | the Ask tab; a lower effort makes answers quicker |
 | `Claude:<step>:Tools` | none, except salary, company and chat | built-in tools a step may use; `""` turns web access off |
 | `Claude:<step>:Provider` | `claude-cli` | which model provider runs the step: an `IModelBackend` registered in `Program.cs` |
 | `Claude:TimeoutMinutes` | `20` | per CLI call; a stuck call is killed and the job marked Failed |

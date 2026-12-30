@@ -32,22 +32,22 @@ public sealed class ClaudeOptions
     public int TimeoutMinutes { get; set; } = 20;
     public ClaudeStepOptions Extract { get; set; } = new();
     public ClaudeStepOptions Tailor { get; set; } = new();
-    public ClaudeStepOptions Review { get; set; } = new() { Effort = "high" };
-    public ClaudeStepOptions Match { get; set; } = new() { Effort = "high" };
+    public ClaudeStepOptions Review { get; set; } = new();
+    public ClaudeStepOptions Match { get; set; } = new();
 
     /// <summary>The AI recruiter test. No tools: it may know only the advert and the resume.</summary>
-    public ClaudeStepOptions RecruiterTest { get; set; } = new() { Effort = "high" };
+    public ClaudeStepOptions RecruiterTest { get; set; } = new();
 
     // Research and chat search the web: pay data, company news and reviews change faster than any model's knowledge.
     public const string WebTools = "WebSearch,WebFetch";
-    public ClaudeStepOptions Salary { get; set; } = new() { Effort = "high", Tools = WebTools };
-    public ClaudeStepOptions Company { get; set; } = new() { Effort = "high", Tools = WebTools };
-    public ClaudeStepOptions Chat { get; set; } = new() { Effort = "medium", Tools = WebTools };
+    public ClaudeStepOptions Salary { get; set; } = new() { Tools = WebTools };
+    public ClaudeStepOptions Company { get; set; } = new() { Tools = WebTools };
+    public ClaudeStepOptions Chat { get; set; } = new() { Tools = WebTools };
 }
 
 public sealed class ClaudeStepOptions
 {
-    public string Model { get; set; } = "claude-opus-5-5";
+    public string Model { get; set; } = "claude-opus-5-6";
     public string Effort { get; set; } = "xhigh";
 
     /// <summary>Built-in tools the step may use, comma-separated (e.g. "WebSearch,WebFetch"). Empty: none.</summary>
